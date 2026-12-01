@@ -86,6 +86,11 @@ func NewGenerator(cfg *config.Config, log logrus.FieldLogger) *Generator {
 
 // Generate creates proto files for the given tables
 func (g *Generator) Generate(tables []*clickhouse.Table) error {
+	for _, table := range tables {
+		if err := validateFidelityFields(table); err != nil {
+			return err
+		}
+	}
 	// Validate conversion configuration
 	g.validateConversionConfig(tables)
 
@@ -255,6 +260,7 @@ func (g *Generator) writeMessage(sb *strings.Builder, table *clickhouse.Table) {
 
 		g.writeField(sb, field)
 	}
+	writeFidelityMessageFields(sb, table)
 
 	sb.WriteString("}\n")
 }
@@ -325,6 +331,7 @@ func (g *Generator) writeServiceDefinitions(sb *strings.Builder, table *clickhou
 	} else {
 		fmt.Fprintf(sb, "  string order_by = %d;\n", fieldNumber)
 	}
+	g.writeFidelityRequestFields(sb, table)
 	sb.WriteString("}\n\n")
 
 	// Write response message
@@ -358,6 +365,9 @@ func (g *Generator) writeServiceDefinitions(sb *strings.Builder, table *clickhou
 
 		// Primary key as a simple scalar value
 		fmt.Fprintf(sb, "  %s %s = 1; // Primary key (required)\n", protoType, primaryKeyField)
+		if hasNanoCompanion(column) {
+			fmt.Fprintf(sb, "  // Exact alternative to the legacy microsecond key.\n  optional int64 %s_unix_nano = %d;\n", primaryKeyField, nanoFieldNumber(column))
+		}
 	}
 	sb.WriteString("}\n\n")
 
@@ -442,9 +452,13 @@ func (g *Generator) writePrimaryKeyField(sb *strings.Builder, sortCol string, co
 		}
 	}
 
+	if hasNanoCompanion(column) {
+		projectionAlternatives = append(projectionAlternatives, SanitizeName(sortCol)+"_unix_nano")
+	}
+
 	// Build comment with optional ClickHouse column comment and projection alternatives
 	var comment string
-	if len(projectionAlternatives) > 0 {
+	if len(projectionAlternatives) > 0 || hasNanoCompanion(column) {
 		alternativesStr := strings.Join(projectionAlternatives, ", ")
 		comment = fmt.Sprintf("Filter by %s (PRIMARY KEY - required unless using alternatives: %s)", sortCol, alternativesStr)
 		if g.config.IncludeComments && column.Comment != "" {
@@ -466,7 +480,7 @@ func (g *Generator) writePrimaryKeyField(sb *strings.Builder, sortCol string, co
 		if g.shouldGenerateAPI(table.Name) {
 			// Always include required_group annotation for uniform handling
 			// Mark as OPTIONAL when projections exist, REQUIRED otherwise
-			if len(projectionAlternatives) > 0 {
+			if len(projectionAlternatives) > 0 || hasNanoCompanion(column) {
 				fmt.Fprintf(sb, "  %s %s = %d [(google.api.field_behavior) = OPTIONAL, (clickhouse.v1.required_group) = \"primary_key\"];\n",
 					filterType, SanitizeName(sortCol), fieldNumber)
 			} else {
@@ -484,7 +498,7 @@ func (g *Generator) writePrimaryKeyField(sb *strings.Builder, sortCol string, co
 		fmt.Fprintf(sb, "  // %s\n", comment)
 		if g.shouldGenerateAPI(table.Name) {
 			// Always include required_group annotation for uniform handling
-			if len(projectionAlternatives) > 0 {
+			if len(projectionAlternatives) > 0 || hasNanoCompanion(column) {
 				fmt.Fprintf(sb, "  %s %s = %d [(google.api.field_behavior) = OPTIONAL, (clickhouse.v1.required_group) = \"primary_key\"];\n",
 					protoType, SanitizeName(sortCol), fieldNumber)
 			} else {

@@ -307,6 +307,7 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 
 	// Process all filters
 	g.writeAllFilterConditions(sb, table, columnMap)
+	g.writeNanoFilters(sb, table)
 
 	// Build final query
 	fmt.Fprintf(sb, "\t// Handle pagination per AIP-132\n")
@@ -347,6 +348,11 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 	fmt.Fprintf(sb, "\t\tif err != nil {\n")
 	fmt.Fprintf(sb, "\t\t\treturn SQLQuery{}, fmt.Errorf(\"invalid order_by: %%w\", err)\n")
 	fmt.Fprintf(sb, "\t\t}\n")
+	for _, col := range table.Columns {
+		if hasNanoCompanion(&col) {
+			fmt.Fprintf(sb, "\t\tfor i := range orderFields { if orderFields[i].Field == %q { orderFields[i].Field = %q } }\n", col.Name, "_t."+col.Name)
+		}
+	}
 	fmt.Fprintf(sb, "\t\torderByClause = BuildOrderByClause(orderFields)\n")
 	fmt.Fprintf(sb, "\t} else {\n")
 	if len(table.SortingKey) > 0 {
@@ -355,6 +361,9 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 		for i, key := range table.SortingKey {
 			if i > 0 {
 				fmt.Fprintf(sb, " + \", ")
+			}
+			if hasNanoColumn(table, key) {
+				key = "_t." + key
 			}
 			fmt.Fprintf(sb, "%s\"", key)
 		}
@@ -374,6 +383,9 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 		}
 		colExpr := getSelectColumnExpression(&col, table.Name, &g.config.Conversion)
 		fmt.Fprintf(sb, "\"%s\"", colExpr)
+		for _, expr := range fidelitySelectExpressions(&col) {
+			fmt.Fprintf(sb, ", %q", expr)
+		}
 	}
 	fmt.Fprintf(sb, "}\n\n")
 	fmt.Fprintf(sb, "\treturn BuildParameterizedQuery(\"%s\", columns, qb, orderByClause, limit, offset, options...)\n", table.Name)
@@ -416,7 +428,13 @@ func (g *Generator) writePrimaryKeyValidation(sb *strings.Builder, table *clickh
 	conditions := make([]string, 0, len(keyNames))
 	for _, key := range keyNames {
 		fieldName := SanitizeName(key)
-		conditions = append(conditions, fmt.Sprintf("req.%s == nil", goCamelCase(fieldName)))
+		condition := fmt.Sprintf("req.%s == nil", goCamelCase(fieldName))
+		for _, col := range table.Columns {
+			if col.Name == key && hasNanoCompanion(&col) {
+				condition += fmt.Sprintf(" && req.%sUnixNano == nil", goCamelCase(fieldName))
+			}
+		}
+		conditions = append(conditions, condition)
 	}
 
 	if len(conditions) == 1 {
@@ -454,6 +472,9 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 			}
 			colExpr := getSelectColumnExpression(&col, table.Name, &g.config.Conversion)
 			fmt.Fprintf(sb, "\"%s\"", colExpr)
+			for _, expr := range fidelitySelectExpressions(&col) {
+				fmt.Fprintf(sb, ", %q", expr)
+			}
 		}
 		fmt.Fprintf(sb, "}\n\n")
 		fmt.Fprintf(sb, "\t// Return single record\n")
@@ -472,8 +493,11 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 		numericType = "numeric"
 	)
 	var primaryKeyType string
+	var primaryKeyColumn *clickhouse.Column
 	for _, col := range table.Columns {
 		if col.Name == primaryKey {
+			column := col
+			primaryKeyColumn = &column
 			protoType, _ := g.typeMapper.MapType(&col, table.Name, &g.config.Conversion)
 			// Check if it's a string type
 			if protoType == protoString {
@@ -489,6 +513,8 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 	fmt.Fprintf(sb, "\t// Validate primary key is provided\n")
 	if primaryKeyType == stringType {
 		fmt.Fprintf(sb, "\tif req.%s == \"\" {\n", goCamelCase(primaryKeyField))
+	} else if hasNanoCompanion(primaryKeyColumn) {
+		fmt.Fprintf(sb, "\tif req.%s == 0 && req.%sUnixNano == nil {\n", goCamelCase(primaryKeyField), goCamelCase(primaryKeyField))
 	} else {
 		fmt.Fprintf(sb, "\tif req.%s == 0 {\n", goCamelCase(primaryKeyField))
 	}
@@ -498,7 +524,18 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 	// Build simple query with primary key
 	fmt.Fprintf(sb, "\t// Build query with primary key condition\n")
 	fmt.Fprintf(sb, "\tqb := NewQueryBuilder()\n")
-	fmt.Fprintf(sb, "\tqb.AddCondition(\"%s\", \"=\", req.%s)\n\n", primaryKey, goCamelCase(primaryKeyField))
+	switch {
+	case hasNanoCompanion(primaryKeyColumn):
+		field := goCamelCase(primaryKeyField)
+		fmt.Fprintf(sb, "\tif req.%sUnixNano != nil {\n", field)
+		fmt.Fprintf(sb, "\t\tif req.%s != 0 { return SQLQuery{}, fmt.Errorf(\"use either legacy microsecond key or unix_nano key, not both\") }\n", field)
+		fmt.Fprintf(sb, "\t\tqb.AddCondition(%q, \"=\", DateTime64NanoValue{*req.%sUnixNano})\n", primaryKey, field)
+		fmt.Fprintf(sb, "\t} else {\n\t\tqb.AddCondition(%q, \"=\", DateTime64Value{uint64(req.%s)})\n\t}\n", primaryKey, field)
+	case primaryKeyColumn != nil && primaryKeyColumn.BaseType == clickhouseDateTime64:
+		fmt.Fprintf(sb, "\tqb.AddCondition(%q, \"=\", DateTime64Value{uint64(req.%s)})\n", primaryKey, goCamelCase(primaryKeyField))
+	default:
+		fmt.Fprintf(sb, "\tqb.AddCondition(%q, \"=\", req.%s)\n\n", primaryKey, goCamelCase(primaryKeyField))
+	}
 
 	// Build ORDER BY clause
 	fmt.Fprintf(sb, "\t// Build ORDER BY clause\n")
@@ -506,6 +543,9 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 	for i, key := range table.SortingKey {
 		if i > 0 {
 			fmt.Fprintf(sb, ", ")
+		}
+		if hasNanoColumn(table, key) {
+			key = "_t." + key
 		}
 		fmt.Fprintf(sb, "%s", key)
 	}
@@ -520,6 +560,9 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 		}
 		colExpr := getSelectColumnExpression(&col, table.Name, &g.config.Conversion)
 		fmt.Fprintf(sb, "\"%s\"", colExpr)
+		for _, expr := range fidelitySelectExpressions(&col) {
+			fmt.Fprintf(sb, ", %q", expr)
+		}
 	}
 	fmt.Fprintf(sb, "}\n\n")
 
@@ -554,7 +597,7 @@ func (g *Generator) writeAllFilterConditions(sb *strings.Builder, table *clickho
 		primaryKeyField := SanitizeName(primaryKey)
 		fmt.Fprintf(sb, "\t// Add primary key filter\n")
 		// If multiple primary keys exist, treat this one as optional too
-		isPrimary := !hasMultiplePrimaryKeys
+		isPrimary := !hasMultiplePrimaryKeys && !hasNanoCompanion(columnMap[primaryKey])
 		g.writeFilterCondition(sb, table, primaryKey, primaryKeyField, columnMap[primaryKey], isPrimary)
 	}
 
@@ -573,6 +616,9 @@ func (g *Generator) writeAllFilterConditions(sb *strings.Builder, table *clickho
 
 // writeFilterCondition generates code to convert a filter to QueryBuilder conditions
 func (g *Generator) writeFilterCondition(sb *strings.Builder, table *clickhouse.Table, columnName, fieldName string, column *clickhouse.Column, isPrimary bool) {
+	if hasNullableArrayElements(column) {
+		columnName = "_t." + columnName
+	}
 	pascalFieldName := goCamelCase(fieldName)
 	filterType := g.typeMapper.GetFilterTypeForColumn(column, table.Name, &g.config.Conversion)
 

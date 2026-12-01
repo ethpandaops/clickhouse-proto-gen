@@ -17,7 +17,7 @@ A standalone CLI tool that connects to a ClickHouse cluster, introspects one or 
 For every table with a sorting key the tool emits, next to the `.proto` file:
 
 - `<table>.go` — `BuildList<Table>Query` / `BuildGet<Table>Query` SQL builders returning a parameterized `SQLQuery`
-- `<table>.row.go` — `<Table>Row`, a ClickHouse-scannable struct whose field types match the SELECT expressions of the built queries (DateTime → unix seconds, DateTime64 → unix microseconds, Date/decimals/large ints → strings, Nullable → pointers). Scan with `rows.ScanStruct(&row)` and convert with `row.ToProto()`.
+- `<table>.row.go` — `<Table>Row`, a ClickHouse-scannable struct whose field types match the SELECT expressions of the built queries (DateTime → unix seconds, DateTime64 → legacy unix microseconds plus exact `_unix_nano` companions for scalar precision 7–9, Date/decimals/large ints → strings, Nullable → pointers). Scan with `rows.ScanStruct(&row)` and convert with `row.ToProto()`.
 
 Consumers get a compile-time-safe path from ClickHouse to typed Go with no hand-written SQL:
 
@@ -356,3 +356,54 @@ MIT License - see [LICENSE](LICENSE) file for details
 ## Support
 
 For issues and feature requests, please use the [GitHub issue tracker](https://github.com/ethpandaops/clickhouse-proto-gen/issues).
+
+
+### Preserving query fidelity
+
+Existing protobuf field numbers, scalar/repeated types, and timestamp units stay
+unchanged. Regenerate the protobuf messages **and** SQL/row helpers together.
+
+- `Array(Nullable(T))` also emits `<column>_nulls`: a repeated bool with one entry
+  per original array position. `true` means NULL; the legacy values array keeps
+  its default placeholder. For example `[NULL, 0, 7]` becomes values `[0, 0, 7]`
+  and nulls `[true, false, false]`. Consumers must check that the lengths match.
+  A nonempty values array with no bitmap from an old producer has **unknown**
+  nullability. An empty array needs no bitmap entries. Array filters apply to
+  the original nullable column, so searching for zero does not match NULL.
+- Scalar `DateTime64(7..9)` also emits `<column>_unix_nano`, in signed Unix
+  nanoseconds, with presence (optional int64 or the nullable wrapper). The old
+  field remains microseconds. `DateTime` and `DateTime64(0..6)` are unchanged.
+  Arrays of DateTime64 retain their existing microsecond representation.
+- List requests accept a matching `_unix_nano` filter, including equality,
+  inclusive ranges, comparisons, IN/NOT IN and nullable checks. Get requests
+  accept an optional exact nanosecond key. Use either the old microsecond filter
+  or the nanosecond alternative for a column, never both. Sorting uses the
+  original high-precision timestamp, not the truncated SELECT alias.
+- Companion field numbers are `100000 + column position` for NULL bitmaps and
+  `200000 + column position` for nanosecond fields/filters. Existing fields and
+  pagination numbers are never renumbered. Generation rejects reserved companion
+  name/range collisions. As before, existing column ordinals must stay stable.
+
+Old protobuf clients can ignore these additive fields and retain their previous
+lossy view. New clients must use the companion fields for fidelity; this does not
+change raw ClickHouse storage or migrate any database tables. The bitmap adds
+one packed boolean per nullable array element; nanosecond values are emitted
+alongside legacy timestamps during this compatible migration.
+
+The generated SQL/driver/protobuf integration test uses an isolated database
+named `query_fidelity_test` and drops it on completion. Point it only at a local
+test server:
+
+```bash
+docker run -d --rm --name query-fidelity-test -p 127.0.0.1:19090:9000 \
+  -e CLICKHOUSE_SKIP_USER_SETUP=1 clickhouse/clickhouse-server:26.3-alpine
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+# Install protoc as well, and put protoc-gen-go on PATH.
+CLICKHOUSE_TEST_DSN=clickhouse://127.0.0.1:19090/default \
+  go test ./internal/protogen -run TestFidelity -v
+docker stop query-fidelity-test
+```
+
+The test compiles newly generated helpers, scans real query results, round-trips
+binary protobuf and JSON, checks NULL/zero/nonzero and empty arrays, and tests
+nanosecond filter boundaries plus legacy lower-precision behavior.

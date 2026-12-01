@@ -1,0 +1,65 @@
+package fidelity
+
+import (
+ "context"
+ "os"
+ "reflect"
+ "testing"
+ "github.com/ClickHouse/clickhouse-go/v2"
+ "google.golang.org/protobuf/proto"
+ "google.golang.org/protobuf/encoding/protojson"
+ "google.golang.org/protobuf/types/known/wrapperspb"
+ "google.golang.org/protobuf/types/known/emptypb"
+)
+func TestGeneratedQueries(t *testing.T) {
+ opts,err:=clickhouse.ParseDSN(os.Getenv("CLICKHOUSE_TEST_DSN"));if err!=nil {t.Fatal(err)}
+ opts.Auth.Database="query_fidelity_test"
+ conn,err:=clickhouse.Open(opts);if err!=nil {t.Fatal(err)};defer conn.Close()
+ const first int64=1796083200123456789
+ const second int64=first+1
+ query:=func(req *ListSamplesRequest) []*Samples {
+  t.Helper();q,err:=BuildListSamplesQuery(req);if err!=nil {t.Fatal(err)}
+  rows,err:=conn.Query(context.Background(),q.Query,q.Args...);if err!=nil {t.Fatalf("%v: %s args=%v",err,q.Query,q.Args)};defer rows.Close()
+  var result []*Samples
+  for rows.Next(){var row SamplesRow;if err:=rows.ScanStruct(&row);err!=nil{t.Fatal(err)};p:=row.ToProto(); saved:=p.GetInstantUnixNano(); row.InstantUnixNano=0; if p.GetInstantUnixNano()!=saved { t.Fatal("proto aliases reusable scan row") }
+   wire,err:=proto.Marshal(p);if err!=nil{t.Fatal(err)};out:=new(Samples);if err:=proto.Unmarshal(wire,out);err!=nil{t.Fatal(err)}
+   js,err:=protojson.Marshal(out);if err!=nil{t.Fatal(err)};out2:=new(Samples);if err:=protojson.Unmarshal(js,out2);err!=nil{t.Fatal(err)}
+   if !proto.Equal(p,out2){t.Fatal("protobuf/JSON changed values")};result=append(result,out2)
+  };if err:=rows.Err();err!=nil {t.Fatal(err)};return result
+ }
+ eq:=func(v int64)*Int64Filter{return &Int64Filter{Filter:&Int64Filter_Eq{Eq:v}}}
+ all:=func()*ListSamplesRequest{return &ListSamplesRequest{InstantUnixNano:&Int64Filter{Filter:&Int64Filter_Gte{Gte:first}},OrderBy:"instant"}}
+ rows:=query(all());if len(rows)!=3{t.Fatalf("got %d rows",len(rows))}
+ if rows[0].GetInstantUnixNano()!=first||rows[1].GetInstantUnixNano()!=second {t.Fatal("nanosecond distinction/order lost")}
+ if rows[0].Instant!=first/1000||rows[1].Instant!=first/1000 {t.Fatal("legacy units changed")}
+ if rows[0].Millis!=1796083200123000||rows[0].Micros!=first/1000 {t.Fatal("lower precision changed")}
+ if !reflect.DeepEqual(rows[0].Counts,[]uint64{0,0,7})||!reflect.DeepEqual(rows[0].CountsNulls,[]bool{true,false,false}){t.Fatal("NULL and measured zero conflated")}
+ if !reflect.DeepEqual(rows[1].CountsNulls,[]bool{true})||len(rows[2].CountsNulls)!=0 {t.Fatal("all NULL/empty arrays changed")}
+ if rows[0].MaybeUnixNano!=nil||rows[1].MaybeUnixNano.GetValue()!=second+1{t.Fatal("nullable nano values changed")}
+ for _,tc:=range []struct{name string;filter *Int64Filter;want int}{
+  {"eq",eq(first),1},{"ne",&Int64Filter{Filter:&Int64Filter_Ne{Ne:first}},2},
+  {"lt",&Int64Filter{Filter:&Int64Filter_Lt{Lt:second}},1},{"lte",&Int64Filter{Filter:&Int64Filter_Lte{Lte:second}},2},
+  {"gt",&Int64Filter{Filter:&Int64Filter_Gt{Gt:second}},1},{"gte",&Int64Filter{Filter:&Int64Filter_Gte{Gte:second}},2},
+  {"between",&Int64Filter{Filter:&Int64Filter_Between{Between:&Int64Range{Min:first,Max:wrapperspb.Int64(second)}}},2},
+  {"between default max",&Int64Filter{Filter:&Int64Filter_Between{Between:&Int64Range{Min:second}}},1},
+  {"in",&Int64Filter{Filter:&Int64Filter_In{In:&Int64List{Values:[]int64{first,second}}}},2},
+  {"not in",&Int64Filter{Filter:&Int64Filter_NotIn{NotIn:&Int64List{Values:[]int64{first,second}}}},1},
+ }{t.Run(tc.name,func(t *testing.T){r:=query(&ListSamplesRequest{InstantUnixNano:tc.filter});if len(r)!=tc.want{t.Fatalf("got %d want %d",len(r),tc.want)}})}
+ req:=all();req.MaybeUnixNano=&NullableInt64Filter{Filter:&NullableInt64Filter_IsNull{IsNull:&emptypb.Empty{}}};if len(query(req))!=2{t.Fatal("IS NULL mismatch")}
+ req=all();req.MaybeUnixNano=&NullableInt64Filter{Filter:&NullableInt64Filter_Eq{Eq:second+1}};if len(query(req))!=1{t.Fatal("nullable equality mismatch")}
+ req=all();req.Counts=&ArrayUInt64Filter{Filter:&ArrayUInt64Filter_Has{Has:0}};if len(query(req))!=1{t.Fatal("array NULL matched measured zero")}
+ req=all();req.Instant=eq(first/1000);if _,err:=BuildListSamplesQuery(req);err==nil{t.Fatal("mixed units accepted")}
+ // Old microsecond requests keep exact microsecond equality semantics.
+ if len(query(&ListSamplesRequest{Instant:eq(1796083200123457)}))!=1{t.Fatal("legacy filter units changed")}
+ if len(query(&ListSamplesRequest{Instant:&Int64Filter{Filter:&Int64Filter_Gte{Gte:first/1000}}}))!=3{t.Fatal("legacy range units changed")}
+ q,err:=BuildGetSamplesQuery(&GetSamplesRequest{InstantUnixNano:proto.Int64(second)});if err!=nil{t.Fatal(err)}
+ var row SamplesRow;if err=conn.QueryRow(context.Background(),q.Query,q.Args...).ScanStruct(&row);err!=nil{t.Fatal(err)};if row.InstantUnixNano!=second{t.Fatal("Get precision lost")}
+ q,err=BuildGetSamplesQuery(&GetSamplesRequest{Instant:1796083200123457});if err!=nil{t.Fatal(err)}
+ if err=conn.QueryRow(context.Background(),q.Query,q.Args...).ScanStruct(&row);err!=nil{t.Fatal(err)};if row.Instant!=1796083200123457{t.Fatal("Get legacy units changed")}
+ // Signed nanosecond timestamps and Unix epoch zero have explicit presence.
+ if err:=conn.Exec(context.Background(),`INSERT INTO samples VALUES ('1969-12-31 23:59:59.999999999',NULL,'1970-01-01 00:00:00','1970-01-01 00:00:00',[],[]), ('1970-01-01 00:00:00',NULL,'1970-01-01 00:00:00','1970-01-01 00:00:00',[],[])`);err!=nil{t.Fatal(err)}
+ for _,value:=range []int64{-1,0} { found:=query(&ListSamplesRequest{InstantUnixNano:eq(value)});if len(found)!=1||found[0].InstantUnixNano==nil||found[0].GetInstantUnixNano()!=value{t.Fatal("signed/zero nanosecond precision lost")} }
+ // Existing wire field numbers/types remain usable by old decoders.
+ fields:=rows[0].ProtoReflect().Descriptor().Fields()
+ if fields.ByName("counts").Number()!=15||fields.ByName("instant").Number()!=11||fields.ByName("counts_nulls").Number()!=100005||fields.ByName("instant_unix_nano").Number()!=200001 {t.Fatal("field numbering changed")}
+}

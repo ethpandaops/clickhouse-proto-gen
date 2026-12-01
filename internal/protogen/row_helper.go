@@ -59,6 +59,12 @@ func (g *Generator) generateRowHelper(table *clickhouse.Table) error {
 		}
 
 		fields = append(fields, field)
+		for _, extra := range fidelityRowFields(col) {
+			fields = append(fields, extra)
+			for _, imp := range extra.imports {
+				imports[imp] = true
+			}
+		}
 	}
 
 	sb := &strings.Builder{}

@@ -43,6 +43,8 @@ config.yaml
 
 # Test data
 testdata/
+!internal/protogen/testdata/
+!internal/protogen/testdata/fidelity_integration_test.go.txt
 
 # Coverage outputs
 coverage.html
