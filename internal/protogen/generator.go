@@ -45,6 +45,14 @@ const (
 	logFieldField = "field"
 )
 
+// List request pagination fields use fixed numbers above every column and
+// companion field, so adding a column never renumbers them.
+const (
+	pageSizeFieldNumber  = 300001
+	pageTokenFieldNumber = 300002
+	orderByFieldNumber   = 300003
+)
+
 // Generator creates protobuf files from ClickHouse tables
 type Generator struct {
 	config     *config.Config
@@ -301,35 +309,33 @@ func (g *Generator) writeServiceDefinitions(sb *strings.Builder, table *clickhou
 	}
 
 	// Process all other columns - OPTIONAL
-	fieldNumber = g.writeRemainingColumnFilters(sb, table, processedColumns, fieldNumber)
+	g.writeRemainingColumnFilters(sb, table, processedColumns, fieldNumber)
 
 	// Add pagination fields (AIP-132 standard)
 	fmt.Fprintf(sb, "\n  // The maximum number of %s to return.\n", table.Name)
 	fmt.Fprintf(sb, "  // If unspecified, at most 100 items will be returned.\n")
 	fmt.Fprintf(sb, "  // The maximum value is %d; values above %d will be coerced to %d.\n", g.config.MaxPageSize, g.config.MaxPageSize, g.config.MaxPageSize)
 	if g.shouldGenerateAPI(table.Name) {
-		fmt.Fprintf(sb, "  int32 page_size = %d [(google.api.field_behavior) = OPTIONAL];\n", fieldNumber)
+		fmt.Fprintf(sb, "  int32 page_size = %d [(google.api.field_behavior) = OPTIONAL];\n", pageSizeFieldNumber)
 	} else {
-		fmt.Fprintf(sb, "  int32 page_size = %d;\n", fieldNumber)
+		fmt.Fprintf(sb, "  int32 page_size = %d;\n", pageSizeFieldNumber)
 	}
 
-	fieldNumber++
 	fmt.Fprintf(sb, "  // A page token, received from a previous `List%s` call.\n", messageName)
 	fmt.Fprintf(sb, "  // Provide this to retrieve the subsequent page.\n")
 	if g.shouldGenerateAPI(table.Name) {
-		fmt.Fprintf(sb, "  string page_token = %d [(google.api.field_behavior) = OPTIONAL];\n", fieldNumber)
+		fmt.Fprintf(sb, "  string page_token = %d [(google.api.field_behavior) = OPTIONAL];\n", pageTokenFieldNumber)
 	} else {
-		fmt.Fprintf(sb, "  string page_token = %d;\n", fieldNumber)
+		fmt.Fprintf(sb, "  string page_token = %d;\n", pageTokenFieldNumber)
 	}
 
-	fieldNumber++
 	fmt.Fprintf(sb, "  // The order of results. Format: comma-separated list of fields.\n")
 	fmt.Fprintf(sb, "  // Example: \"foo,bar\" or \"foo desc,bar\" for descending order on foo.\n")
 	fmt.Fprintf(sb, "  // If unspecified, results will be returned in the default order.\n")
 	if g.shouldGenerateAPI(table.Name) {
-		fmt.Fprintf(sb, "  string order_by = %d [(google.api.field_behavior) = OPTIONAL];\n", fieldNumber)
+		fmt.Fprintf(sb, "  string order_by = %d [(google.api.field_behavior) = OPTIONAL];\n", orderByFieldNumber)
 	} else {
-		fmt.Fprintf(sb, "  string order_by = %d;\n", fieldNumber)
+		fmt.Fprintf(sb, "  string order_by = %d;\n", orderByFieldNumber)
 	}
 	g.writeFidelityRequestFields(sb, table)
 	sb.WriteString("}\n\n")
@@ -566,7 +572,7 @@ func (g *Generator) writeSortingKeyField(sb *strings.Builder, sortCol string, co
 }
 
 // writeRemainingColumnFilters writes filter fields for non-sorting columns
-func (g *Generator) writeRemainingColumnFilters(sb *strings.Builder, table *clickhouse.Table, processedColumns map[string]bool, fieldNumber int) int {
+func (g *Generator) writeRemainingColumnFilters(sb *strings.Builder, table *clickhouse.Table, processedColumns map[string]bool, fieldNumber int) {
 	// Get the base primary key for projection alternatives
 	var basePrimaryKey string
 	if len(table.SortingKey) > 0 {
@@ -635,8 +641,6 @@ func (g *Generator) writeRemainingColumnFilters(sb *strings.Builder, table *clic
 			fieldNumber++
 		}
 	}
-
-	return fieldNumber
 }
 
 // getProjectionInfo returns the projection if the column is a projection primary key, nil otherwise
