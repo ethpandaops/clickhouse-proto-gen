@@ -3,6 +3,8 @@ package protogen
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1034,4 +1036,53 @@ func TestGenerator_NoProjectionAnnotationsWithoutProjections(t *testing.T) {
 
 	// Verify regular column remains OPTIONAL
 	assert.Contains(t, contentStr, "Filter by value - Record value (optional)")
+}
+
+func TestGenerator_AppendedColumnKeepsExistingFieldNumbers(t *testing.T) {
+	generate := func(table *clickhouse.Table) map[string]map[string]string {
+		cfg := &config.Config{OutputDir: t.TempDir(), GoPackage: "github.com/test/proto/clickhouse", EnableAPI: true}
+		require.NoError(t, NewGenerator(cfg, logrus.New()).Generate([]*clickhouse.Table{table}))
+		content, err := os.ReadFile(filepath.Join(cfg.OutputDir, table.Name+".proto"))
+		require.NoError(t, err)
+
+		fields := map[string]map[string]string{}
+		message := ""
+		messageRe := regexp.MustCompile(`^message (\w+) \{`)
+		fieldRe := regexp.MustCompile(`^\s+(?:repeated |optional )?[\w.]+ (\w+) = (\d+)`)
+		for _, line := range strings.Split(string(content), "\n") {
+			if m := messageRe.FindStringSubmatch(line); m != nil {
+				message = m[1]
+				fields[message] = map[string]string{}
+			} else if m := fieldRe.FindStringSubmatch(line); m != nil && message != "" {
+				fields[message][m[1]] = m[2]
+			}
+		}
+		return fields
+	}
+
+	table := rowTestTable()
+	before := generate(table)
+	require.Equal(t, "300001", before["ListEventsRequest"]["page_size"])
+
+	table.Columns = append(table.Columns, clickhouse.Column{Name: "added", Type: "Nullable(UInt32)", BaseType: "UInt32", IsNullable: true, Position: 15})
+	after := generate(table)
+
+	for message, fields := range before {
+		for field, number := range fields {
+			assert.Equal(t, number, after[message][field], "%s.%s", message, field)
+		}
+	}
+	assert.Equal(t, "25", after["Events"]["added"])
+	added, err := strconv.Atoi(after["ListEventsRequest"]["added"])
+	require.NoError(t, err)
+	for field, number := range before["ListEventsRequest"] {
+		if n, _ := strconv.Atoi(number); n < 100000 {
+			assert.Less(t, n, added, "added filter must follow %s", field)
+		}
+	}
+	for field, number := range after["ListEventsRequest"] {
+		if _, existed := before["ListEventsRequest"][field]; !existed {
+			assert.Equal(t, "added", field, "unexpected new field %s = %s", field, number)
+		}
+	}
 }

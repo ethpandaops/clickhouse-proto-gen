@@ -380,9 +380,10 @@ unchanged. Regenerate the protobuf messages **and** SQL/row helpers together.
   or the nanosecond alternative for a column, never both. Sorting uses the
   original high-precision timestamp, not the truncated SELECT alias.
 - Companion field numbers are `100000 + column position` for NULL bitmaps and
-  `200000 + column position` for nanosecond fields/filters. Existing fields and
-  pagination numbers are never renumbered. Generation rejects reserved companion
-  name/range collisions. As before, existing column ordinals must stay stable.
+  `200000 + column position` for nanosecond fields/filters. List request
+  `page_size`, `page_token` and `order_by` are fixed at `300001`-`300003`, so
+  appending a column never renumbers existing fields. Generation rejects reserved
+  companion name/range collisions. Existing column ordinals must stay stable.
 
 Old protobuf clients can ignore these additive fields and retain their previous
 lossy view. New clients must use the companion fields for fidelity; this does not
