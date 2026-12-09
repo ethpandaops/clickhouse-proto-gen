@@ -348,11 +348,6 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 	fmt.Fprintf(sb, "\t\tif err != nil {\n")
 	fmt.Fprintf(sb, "\t\t\treturn SQLQuery{}, fmt.Errorf(\"invalid order_by: %%w\", err)\n")
 	fmt.Fprintf(sb, "\t\t}\n")
-	for _, col := range table.Columns {
-		if hasNanoCompanion(&col) {
-			fmt.Fprintf(sb, "\t\tfor i := range orderFields { if orderFields[i].Field == %q { orderFields[i].Field = %q } }\n", col.Name, "_t."+col.Name)
-		}
-	}
 	fmt.Fprintf(sb, "\t\torderByClause = BuildOrderByClause(orderFields)\n")
 	fmt.Fprintf(sb, "\t} else {\n")
 	if len(table.SortingKey) > 0 {
@@ -362,10 +357,7 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 			if i > 0 {
 				fmt.Fprintf(sb, " + \", ")
 			}
-			if hasNanoColumn(table, key) {
-				key = "_t." + key
-			}
-			fmt.Fprintf(sb, "%s\"", key)
+			fmt.Fprintf(sb, "_t.%s\"", key)
 		}
 		fmt.Fprintf(sb, "\n")
 	} else {
@@ -544,10 +536,7 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 		if i > 0 {
 			fmt.Fprintf(sb, ", ")
 		}
-		if hasNanoColumn(table, key) {
-			key = "_t." + key
-		}
-		fmt.Fprintf(sb, "%s", key)
+		fmt.Fprintf(sb, "_t.%s", key)
 	}
 	fmt.Fprintf(sb, "\"\n\n")
 

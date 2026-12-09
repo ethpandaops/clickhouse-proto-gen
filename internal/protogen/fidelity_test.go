@@ -57,12 +57,12 @@ func TestFidelityClickHouseRoundTrip(t *testing.T) {
 	require.NoError(t, conn.Exec(ctx, `CREATE TABLE query_fidelity_test.samples (
  instant DateTime64(9, 'UTC'), maybe Nullable(DateTime64(9, 'UTC')),
  millis DateTime64(3, 'UTC'), micros DateTime64(6, 'UTC'),
- counts Array(Nullable(UInt64)), ordinary Array(UInt64)
+ counts Array(Nullable(UInt64)), ordinary Array(UInt64), wei UInt256
  ) ENGINE=MergeTree ORDER BY instant`))
 	require.NoError(t, conn.Exec(ctx, `INSERT INTO query_fidelity_test.samples VALUES
- ('2026-12-01 00:00:00.123456789', NULL, '2026-12-01 00:00:00.123', '2026-12-01 00:00:00.123456', [NULL,0,7], [0,7]),
- ('2026-12-01 00:00:00.123456790', '2026-12-01 00:00:00.123456791', '2026-12-01 00:00:00.123', '2026-12-01 00:00:00.123456', [NULL], []),
- ('2026-12-01 00:00:00.123457000', NULL, '2026-12-01 00:00:00.123', '2026-12-01 00:00:00.123457', [], [])`))
+ ('2026-12-01 00:00:00.123456789', NULL, '2026-12-01 00:00:00.123', '2026-12-01 00:00:00.123456', [NULL,0,7], [0,7], 9000000000000000000),
+ ('2026-12-01 00:00:00.123456790', '2026-12-01 00:00:00.123456791', '2026-12-01 00:00:00.123', '2026-12-01 00:00:00.123456', [NULL], [], 500000000000000000000000),
+ ('2026-12-01 00:00:00.123457000', NULL, '2026-12-01 00:00:00.123', '2026-12-01 00:00:00.123457', [], [], 10000000000000000000)`))
 	service := clickhouse.NewService(dsn, logrus.New())
 	require.NoError(t, service.Connect(ctx))
 	defer service.Close()
