@@ -742,7 +742,7 @@ func ParseOrderBy(orderBy string, validFields []string) ([]OrderByField, error) 
 	return result, nil
 }
 
-// BuildOrderByClause builds an ORDER BY clause from parsed order by fields
+// BuildOrderByClause builds an ORDER BY clause that sorts by the table's columns (_t), not by the converted SELECT aliases.
 func BuildOrderByClause(fields []OrderByField) string {
 	if len(fields) == 0 {
 		return ""
@@ -751,9 +751,9 @@ func BuildOrderByClause(fields []OrderByField) string {
 	var parts []string
 	for _, f := range fields {
 		if f.Desc {
-			parts = append(parts, fmt.Sprintf("%s DESC", f.Field))
+			parts = append(parts, fmt.Sprintf("_t.%s DESC", f.Field))
 		} else {
-			parts = append(parts, f.Field)
+			parts = append(parts, "_t."+f.Field)
 		}
 	}
 

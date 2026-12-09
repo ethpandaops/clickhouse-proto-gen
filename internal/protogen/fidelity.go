@@ -31,14 +31,6 @@ func hasNanoCompanion(col *clickhouse.Column) bool {
 	precision, err := strconv.Atoi(strings.TrimSpace(precisionText))
 	return err == nil && precision > 6 && precision <= 9
 }
-func hasNanoColumn(table *clickhouse.Table, name string) bool {
-	for _, col := range table.Columns {
-		if col.Name == name {
-			return hasNanoCompanion(&col)
-		}
-	}
-	return false
-}
 func nanoFieldNumber(col *clickhouse.Column) uint64 { return nanoFieldOffset + col.Position }
 func validateFidelityFields(table *clickhouse.Table) error {
 	names := map[string]bool{}
