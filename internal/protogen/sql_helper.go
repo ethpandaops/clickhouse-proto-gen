@@ -152,7 +152,8 @@ func getDefaultValueForType(baseType string) string {
 // based on the column's type. DateTime types are wrapped with transformation
 // functions to return Unix timestamps. Large integer types are wrapped with
 // toString() to convert them to strings for protobuf compatibility.
-// UInt8/UInt16 are converted to UInt32, and Date/Date32 are converted to string.
+// UInt8/UInt16 are converted to UInt32, Int8/Int16 are converted to Int32,
+// and Date/Date32 are converted to string.
 // Arrays with nullable elements are wrapped with coalesce() to replace NULLs.
 // FixedString fields with zero bytes are converted to NULL.
 //
@@ -216,6 +217,14 @@ func getSelectColumnExpression(col *clickhouse.Column, tableName string, convCon
 		return fmt.Sprintf("arrayMap(x -> toUInt32(x), `%s`) AS `%s`", col.Name, col.Name)
 	}
 
+	// Handle Array(Int8) and Array(Int16) types with arrayMap transformation
+	if col.IsArray && (col.BaseType == typeInt8 || col.BaseType == typeInt16) {
+		if hasNullable {
+			return fmt.Sprintf("arrayMap(x -> toInt32(coalesce(x, 0)), `%s`) AS `%s`", col.Name, col.Name)
+		}
+		return fmt.Sprintf("arrayMap(x -> toInt32(x), `%s`) AS `%s`", col.Name, col.Name)
+	}
+
 	// Handle regular DateTime types
 	if col.BaseType == clickhouseDateTime {
 		return fmt.Sprintf("toUnixTimestamp(`%s`) AS `%s`", col.Name, col.Name)
@@ -232,6 +241,11 @@ func getSelectColumnExpression(col *clickhouse.Column, tableName string, convCon
 	// Handle UInt8 and UInt16 types (convert to UInt32 for Go scanning)
 	if col.BaseType == clickhouseUInt8 || col.BaseType == clickhouseUInt16 {
 		return fmt.Sprintf("toUInt32(`%s`) AS `%s`", col.Name, col.Name)
+	}
+
+	// Handle Int8 and Int16 types (convert to Int32 for Go scanning)
+	if col.BaseType == typeInt8 || col.BaseType == typeInt16 {
+		return fmt.Sprintf("toInt32(`%s`) AS `%s`", col.Name, col.Name)
 	}
 
 	// Handle Decimal types (convert to string to preserve precision)

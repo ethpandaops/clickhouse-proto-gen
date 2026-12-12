@@ -165,7 +165,6 @@ const (
 	wrapperspbImport = "google.golang.org/protobuf/types/known/wrapperspb"
 
 	convDirect     = "direct"
-	convInt32Cast  = "int32cast"
 	convIPString   = "ipString"
 	convUUIDString = "uuidString"
 
@@ -226,7 +225,7 @@ func (g *Generator) buildRowField(col *clickhouse.Column, tableName string) *row
 // rowKind describes how a column's scan type converts to its proto type.
 type rowKind struct {
 	goType  string
-	conv    string // one of: direct, int32cast, ipString, uuidString
+	conv    string // one of: direct, ipString, uuidString
 	wrapper string // wrapperspb constructor name for nullable proto fields
 	imports []string
 }
@@ -245,11 +244,8 @@ func (g *Generator) rowBaseKind(col *clickhouse.Column, tableName string) rowKin
 	}
 
 	switch col.BaseType {
-	case typeInt8:
-		return rowKind{goType: "int8", conv: convInt32Cast, wrapper: wrapInt32}
-	case typeInt16:
-		return rowKind{goType: "int16", conv: convInt32Cast, wrapper: wrapInt32}
-	case typeInt32:
+	case typeInt8, typeInt16, typeInt32:
+		// Int8/Int16 are selected via toInt32().
 		return rowKind{goType: protoInt32, conv: convDirect, wrapper: wrapInt32}
 	case typeInt64:
 		return rowKind{goType: protoInt64, conv: convDirect, wrapper: wrapInt64}
@@ -320,8 +316,6 @@ func protoScalarToGo(protoType string) string {
 // rowPlainConv emits the ToProto assignment for a non-nullable scalar field.
 func rowPlainConv(f *rowField, base rowKind) []string {
 	switch base.conv {
-	case convInt32Cast:
-		return []string{fmt.Sprintf("\tp.%s = int32(r.%s)", f.goName, f.goName)}
 	case convIPString:
 		return []string{
 			fmt.Sprintf("\tif len(r.%s) > 0 {", f.goName),
@@ -344,8 +338,6 @@ func rowNullableConv(f *rowField, base rowKind, pbNullable bool) []string {
 	value := fmt.Sprintf("*r.%s", f.goName)
 
 	switch base.conv {
-	case convInt32Cast:
-		value = fmt.Sprintf("int32(*r.%s)", f.goName)
 	case convIPString, convUUIDString:
 		value = fmt.Sprintf("r.%s.String()", f.goName)
 	}
@@ -364,12 +356,6 @@ func rowNullableConv(f *rowField, base rowKind, pbNullable bool) []string {
 // rowArrayConv emits the ToProto assignment for an array field.
 func rowArrayConv(f *rowField, base rowKind) []string {
 	switch base.conv {
-	case convInt32Cast:
-		return []string{
-			fmt.Sprintf("\tfor _, v := range r.%s {", f.goName),
-			fmt.Sprintf("\t\tp.%s = append(p.%s, int32(v))", f.goName, f.goName),
-			"\t}",
-		}
 	case convIPString, convUUIDString:
 		return []string{
 			fmt.Sprintf("\tfor _, v := range r.%s {", f.goName),
