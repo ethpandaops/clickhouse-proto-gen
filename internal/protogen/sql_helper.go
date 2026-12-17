@@ -295,7 +295,7 @@ func goStringContent(sql string) string {
 // beside a column the alias reads (NUMBER_OF_COLUMNS_DOESNT_MATCH), so
 // generated queries select, filter and sort ALIAS columns by this expression.
 func aliasExpression(col *clickhouse.Column, table *clickhouse.Table) string {
-	return fmt.Sprintf("CAST(%s AS %s)", qualifyColumns(col.DefaultValue, table), col.Type)
+	return fmt.Sprintf("CAST(%s AS %s)", qualifyColumns(col, table), col.Type)
 }
 
 // aliasExpressionsLiteral returns a Go map literal from each ALIAS column of
@@ -313,26 +313,43 @@ func aliasExpressionsLiteral(table *clickhouse.Table) string {
 	return "map[string]string{" + strings.Join(aliases, ", ") + "}"
 }
 
-// qualifyColumns makes the table's columns in a ClickHouse expression read the
-// table (_t) rather than SELECT aliases of the same name, and replaces ALIAS
-// columns with their own expressions. A lambda parameter is not a column inside
-// its lambda, and a name given by AS is not a column, even when a column shares
-// the name.
-func qualifyColumns(expr string, table *clickhouse.Table) string {
+// qualifyColumns rewrites the expression of the ALIAS column col so that the
+// table's columns read the table (_t) rather than SELECT aliases of the same
+// name, and ALIAS columns are replaced with their own expressions. A lambda
+// parameter is not a column inside its lambda. A name given by AS is not a
+// column anywhere in the expression; it is renamed after col, because
+// ClickHouse aliases span the whole query and would otherwise replace a
+// selected column of the same name.
+func qualifyColumns(col *clickhouse.Column, table *clickhouse.Table) string {
+	expr := col.DefaultValue
 	columns := make(map[string]*clickhouse.Column, len(table.Columns))
 	for i := range table.Columns {
 		columns[table.Columns[i].Name] = &table.Columns[i]
 	}
+	aliases := map[string]bool{}
+	var scanner lambdaScopes
+	for i := 0; i < len(expr); {
+		end, name := scanner.scan(expr, i)
+		if name != "" && followsAS(expr, i) {
+			aliases[name] = true
+		}
+		i = end
+	}
+
 	var out strings.Builder
 	var lambdas lambdaScopes
 	for i := 0; i < len(expr); {
 		end, name := lambdas.scan(expr, i)
-		col, ok := columns[name]
+		column, ok := columns[name]
 		switch {
-		case !ok || lambdas.binds(name) || !referencesColumn(expr, i, end):
+		case lambdas.binds(name) || !referencesColumn(expr, i, end):
 			out.WriteString(expr[i:end])
-		case col.DefaultKind == defaultKindAlias:
-			out.WriteString(aliasExpression(col, table))
+		case aliases[name]:
+			fmt.Fprintf(&out, "`__%s_%s`", col.Name, name)
+		case !ok:
+			out.WriteString(expr[i:end])
+		case column.DefaultKind == defaultKindAlias:
+			out.WriteString(aliasExpression(column, table))
 		default:
 			fmt.Fprintf(&out, "`_t`.`%s`", name)
 		}
@@ -409,14 +426,18 @@ func (l *lambdaScopes) track(c byte) {
 }
 
 // referencesColumn reports whether the name at expr[start:end] can be a column:
-// it is not a field (after "."), a function (before "(") or a name given by AS.
+// it is not a field (after ".") or a function (before "(").
 func referencesColumn(expr string, start, end int) bool {
+	return !strings.HasSuffix(strings.TrimRight(expr[:start], " "), ".") && !strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "(")
+}
+
+// followsAS reports whether the token at expr[start:] directly follows the AS
+// keyword. ClickHouse stores CAST(x AS T) as CAST(x, 'T'), so in a stored
+// expression that token names an alias.
+func followsAS(expr string, start int) bool {
 	before := strings.TrimRight(expr[:start], " ")
-	if strings.HasSuffix(before, ".") || strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "(") {
-		return false
-	}
 	keyword := len(before) - 2
-	return keyword < 0 || !strings.EqualFold(before[keyword:], "AS") || (keyword > 0 && isIdentifierByte(before[keyword-1]))
+	return keyword >= 0 && strings.EqualFold(before[keyword:], "AS") && (keyword == 0 || !isIdentifierByte(before[keyword-1]))
 }
 
 // quotedEnd returns the index after the quote that closes the string literal or

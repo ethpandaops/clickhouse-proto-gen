@@ -85,6 +85,9 @@ func TestAliasColumns(t *testing.T) {
 	if lido.GetSeenDay() != "2026-12-17" || len(lido.GetDoubled()) != 1 || lido.GetDoubled()[0] != 2 {
 		t.Fatalf("seen_day %q, doubled %v", lido.GetSeenDay(), lido.GetDoubled())
 	}
+	if lido.GetSlotText() != "11" || lido.GetUpdated() != firstHour {
+		t.Fatalf("slot_text %q, updated %d", lido.GetSlotText(), lido.GetUpdated())
+	}
 	if lido.ProtoReflect().Descriptor().Fields().ByName("raw") != nil {
 		t.Fatal("EPHEMERAL column raw is a field")
 	}

@@ -542,7 +542,10 @@ func TestQualifyColumns(t *testing.T) {
 		"x + y":                          "`_t`.`x` + `_t`.`y`",
 		"arrayMap(x -> (x * 2), [slot])": "arrayMap(x -> (x * 2), [`_t`.`slot`])",
 		"arrayMap((x, y) -> (x + y), [slot], [slot])":            "arrayMap((x, y) -> (x + y), [`_t`.`slot`], [`_t`.`slot`])",
-		"plus(slot AS y, 1)":                                     "plus(`_t`.`slot` AS y, 1)",
+		"plus(slot AS y, 1)":                                     "plus(`_t`.`slot` AS `__q_y`, 1)",
+		"plus(slot AS y, y)":                                     "plus(`_t`.`slot` AS `__q_y`, `__q_y`)",
+		"plus(y, slot AS y)":                                     "plus(`__q_y`, `_t`.`slot` AS `__q_y`)",
+		"plus(slot AS z, z) + y":                                 "plus(`_t`.`slot` AS `__q_z`, `__q_z`) + `_t`.`y`",
 		"arrayMap(x -> (x * 2), [x])":                            "arrayMap(x -> (x * 2), [`_t`.`x`])",
 		"if(x > 0, arrayMap(x -> if(x > 1, x, 0), [slot]), [x])": "if(`_t`.`x` > 0, arrayMap(x -> if(x > 1, x, 0), [`_t`.`slot`]), [`_t`.`x`])",
 		"arrayMap(x -> {'k': x, 'j': x}, [x])":                   "arrayMap(x -> {'k': x, 'j': x}, [`_t`.`x`])",
@@ -553,6 +556,6 @@ func TestQualifyColumns(t *testing.T) {
 		"slot * 1e10 + 0x1F":                                     "`_t`.`slot` * 1e10 + 0x1F",
 		"basis":                                                  "basis",
 	} {
-		assert.Equal(t, want, qualifyColumns(expr, table), expr)
+		assert.Equal(t, want, qualifyColumns(&clickhouse.Column{Name: "q", DefaultValue: expr}, table), expr)
 	}
 }

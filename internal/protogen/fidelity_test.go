@@ -82,6 +82,7 @@ func TestAliasColumnsClickHouseRoundTrip(t *testing.T) {
  entity Nullable(String) ALIAS owner, seen_hour DateTime ALIAS toStartOfHour(seen),
  seen_ns DateTime64(9, 'UTC') ALIAS toDateTime64(seen, 9, 'UTC') + toIntervalNanosecond(slot),
  seen_day Date ALIAS toDate(seen), doubled Array(UInt32) ALIAS arrayMap(slot -> (slot * 2), [slot]),
+ slot_text String ALIAS concat(toString(slot) AS updated, updated),
  label String ALIAS concat(ifNull(entity, ''), '\'s'),
  slot_x2 UInt64 MATERIALIZED slot * 2, raw String EPHEMERAL ''
  ) ENGINE=ReplacingMergeTree(updated) ORDER BY slot`))
