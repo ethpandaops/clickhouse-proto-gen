@@ -319,7 +319,8 @@ func aliasExpressionsLiteral(table *clickhouse.Table) string {
 // parameter is not a column inside its lambda. A name given by AS is not a
 // column anywhere in the expression; it is renamed after col, because
 // ClickHouse aliases span the whole query and would otherwise replace a
-// selected column of the same name.
+// selected column of the same name. The length of col's name keeps the new
+// names of two ALIAS columns apart.
 func qualifyColumns(col *clickhouse.Column, table *clickhouse.Table) string {
 	expr := col.DefaultValue
 	columns := make(map[string]*clickhouse.Column, len(table.Columns))
@@ -345,13 +346,13 @@ func qualifyColumns(col *clickhouse.Column, table *clickhouse.Table) string {
 		case lambdas.binds(name) || !referencesColumn(expr, i, end):
 			out.WriteString(expr[i:end])
 		case aliases[name]:
-			fmt.Fprintf(&out, "`__%s_%s`", col.Name, name)
+			out.WriteString(backQuote(fmt.Sprintf("__%d_%s_%s", len(col.Name), col.Name, name)))
 		case !ok:
 			out.WriteString(expr[i:end])
 		case column.DefaultKind == defaultKindAlias:
 			out.WriteString(aliasExpression(column, table))
 		default:
-			fmt.Fprintf(&out, "`_t`.`%s`", name)
+			out.WriteString("`_t`." + backQuote(name))
 		}
 		i = end
 	}
@@ -423,6 +424,11 @@ func (l *lambdaScopes) track(c byte) {
 	case ',':
 		l.params = slices.DeleteFunc(l.params, func(p lambdaParam) bool { return p.depth == l.depth })
 	}
+}
+
+// backQuote quotes name as a ClickHouse identifier.
+func backQuote(name string) string {
+	return "`" + strings.NewReplacer(`\`, `\\`, "`", "\\`").Replace(name) + "`"
 }
 
 // referencesColumn reports whether the name at expr[start:end] can be a column:
