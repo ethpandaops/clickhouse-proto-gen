@@ -541,13 +541,16 @@ func TestQualifyColumns(t *testing.T) {
 	for expr, want := range map[string]string{
 		"x + y":                          "`_t`.`x` + `_t`.`y`",
 		"arrayMap(x -> (x * 2), [slot])": "arrayMap(x -> (x * 2), [`_t`.`slot`])",
-		"arrayMap((x, y) -> (x + y), [slot], [slot])": "arrayMap((x, y) -> (x + y), [`_t`.`slot`], [`_t`.`slot`])",
-		"plus(slot AS y, y)":                          "plus(`_t`.`slot` AS y, `_t`.`y`)",
-		"hex(hex)":                                    "hex(`_t`.`hex`)",
-		"concat('x', tup.x, `my col`)":                "concat('x', `_t`.`tup`.x, `_t`.`my col`)",
-		`concat('it\'s slot', entity)`:                "concat('it\\'s slot', CAST(`_t`.`hex` AS String))",
-		"slot * 1e10 + 0x1F":                          "`_t`.`slot` * 1e10 + 0x1F",
-		"basis":                                       "basis",
+		"arrayMap((x, y) -> (x + y), [slot], [slot])":            "arrayMap((x, y) -> (x + y), [`_t`.`slot`], [`_t`.`slot`])",
+		"plus(slot AS y, 1)":                                     "plus(`_t`.`slot` AS y, 1)",
+		"arrayMap(x -> (x * 2), [x])":                            "arrayMap(x -> (x * 2), [`_t`.`x`])",
+		"if(x > 0, arrayMap(x -> if(x > 1, x, 0), [slot]), [x])": "if(`_t`.`x` > 0, arrayMap(x -> if(x > 1, x, 0), [`_t`.`slot`]), [`_t`.`x`])",
+		"concat('slot -> ', toString(slot))":                     "concat('slot -> ', toString(`_t`.`slot`))",
+		"hex(hex)":                                               "hex(`_t`.`hex`)",
+		"concat('x', tup.x, `my col`)":                           "concat('x', `_t`.`tup`.x, `_t`.`my col`)",
+		`concat('it\'s slot', entity)`:                           "concat('it\\'s slot', CAST(`_t`.`hex` AS String))",
+		"slot * 1e10 + 0x1F":                                     "`_t`.`slot` * 1e10 + 0x1F",
+		"basis":                                                  "basis",
 	} {
 		assert.Equal(t, want, qualifyColumns(expr, table), expr)
 	}

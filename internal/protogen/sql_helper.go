@@ -315,39 +315,21 @@ func aliasExpressionsLiteral(table *clickhouse.Table) string {
 
 // qualifyColumns makes the table's columns in a ClickHouse expression read the
 // table (_t) rather than SELECT aliases of the same name, and replaces ALIAS
-// columns with their own expressions. Lambda parameters and names that follow
-// AS are not columns, even when a column shares their name.
+// columns with their own expressions. A lambda parameter is not a column inside
+// its lambda, and a name given by AS is not a column, even when a column shares
+// the name.
 func qualifyColumns(expr string, table *clickhouse.Table) string {
 	columns := make(map[string]*clickhouse.Column, len(table.Columns))
 	for i := range table.Columns {
 		columns[table.Columns[i].Name] = &table.Columns[i]
 	}
-	for _, params := range regexp.MustCompile(`(?:\(([\w\s,]+)\)|(\w+))\s*->`).FindAllStringSubmatch(expr, -1) {
-		for _, param := range strings.Split(params[1]+","+params[2], ",") {
-			delete(columns, strings.TrimSpace(param))
-		}
-	}
-
 	var out strings.Builder
+	var lambdas lambdaScopes
 	for i := 0; i < len(expr); {
-		end := i + 1
-		var name string
-		switch c := expr[i]; {
-		case c == '\'' || c == '`' || c == '"':
-			end = quotedEnd(expr, i)
-			if c != '\'' {
-				name = strings.ReplaceAll(expr[i+1:max(i+1, end-1)], `\`, "")
-			}
-		case isIdentifierByte(c):
-			for end < len(expr) && isIdentifierByte(expr[end]) {
-				end++
-			}
-			name = expr[i:end]
-		}
-
+		end, name := lambdas.scan(expr, i)
 		col, ok := columns[name]
 		switch {
-		case !ok || !referencesColumn(expr, i, end):
+		case !ok || lambdas.binds(name) || !referencesColumn(expr, i, end):
 			out.WriteString(expr[i:end])
 		case col.DefaultKind == defaultKindAlias:
 			out.WriteString(aliasExpression(col, table))
@@ -358,6 +340,72 @@ func qualifyColumns(expr string, table *clickhouse.Table) string {
 	}
 
 	return out.String()
+}
+
+// lambdaParamList matches the parameter list of a lambda with several
+// parameters, such as "(x, y) ->".
+var lambdaParamList = regexp.MustCompile(`^\(\s*(\w+(?:\s*,\s*\w+)*)\s*\)\s*->`)
+
+// lambdaScopes tracks the lambda parameters in scope while scanning an
+// expression. A lambda's parameters stay bound until the "," or closing bracket
+// that ends the lambda at the depth of its "->".
+type lambdaScopes struct {
+	depth  int
+	params []lambdaParam
+}
+
+type lambdaParam struct {
+	name  string
+	depth int
+}
+
+// scan reads the token at expr[start:], binding the lambda parameters it
+// declares, and returns where it ends and the name it holds, if any.
+func (l *lambdaScopes) scan(expr string, start int) (end int, name string) {
+	end = start + 1
+	switch c := expr[start]; {
+	case c == '\'' || c == '`' || c == '"':
+		end = quotedEnd(expr, start)
+		if c != '\'' {
+			name = strings.ReplaceAll(expr[start+1:max(start+1, end-1)], `\`, "")
+		}
+	case isIdentifierByte(c):
+		for end < len(expr) && isIdentifierByte(expr[end]) {
+			end++
+		}
+		name = expr[start:end]
+		if strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "->") {
+			l.bind(name)
+		}
+	case c == '(' && lambdaParamList.MatchString(expr[start:]):
+		end = start + strings.Index(expr[start:], ")") + 1
+		for _, param := range strings.Split(lambdaParamList.FindStringSubmatch(expr[start:])[1], ",") {
+			l.bind(strings.TrimSpace(param))
+		}
+	default:
+		l.track(c)
+	}
+	return end, name
+}
+
+func (l *lambdaScopes) bind(name string) {
+	l.params = append(l.params, lambdaParam{name: name, depth: l.depth})
+}
+
+func (l *lambdaScopes) binds(name string) bool {
+	return slices.ContainsFunc(l.params, func(p lambdaParam) bool { return p.name == name })
+}
+
+func (l *lambdaScopes) track(c byte) {
+	switch c {
+	case '(', '[':
+		l.depth++
+	case ')', ']':
+		l.depth--
+		l.params = slices.DeleteFunc(l.params, func(p lambdaParam) bool { return p.depth > l.depth })
+	case ',':
+		l.params = slices.DeleteFunc(l.params, func(p lambdaParam) bool { return p.depth == l.depth })
+	}
 }
 
 // referencesColumn reports whether the name at expr[start:end] can be a column:
