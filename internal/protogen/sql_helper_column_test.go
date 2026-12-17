@@ -142,6 +142,58 @@ func TestGetSelectColumnExpression(t *testing.T) {
 			expected: "arrayMap(x -> toUInt32(x), `ports`) AS `ports`",
 		},
 
+		// Int8/Int16 conversions (clickhouse-go will not scan them into int32)
+		{
+			name: "Int8 to Int32",
+			column: clickhouse.Column{
+				Name:     "delta",
+				Type:     "Int8",
+				BaseType: "Int8",
+				IsArray:  false,
+			},
+			expected: "toInt32(`delta`) AS `delta`",
+		},
+		{
+			name: "Int16 to Int32",
+			column: clickhouse.Column{
+				Name:     "bucket_index",
+				Type:     "Int16",
+				BaseType: "Int16",
+				IsArray:  false,
+			},
+			expected: "toInt32(`bucket_index`) AS `bucket_index`",
+		},
+		{
+			name: "Array(Int8) with arrayMap",
+			column: clickhouse.Column{
+				Name:     "deltas",
+				Type:     "Array(Int8)",
+				BaseType: "Int8",
+				IsArray:  true,
+			},
+			expected: "arrayMap(x -> toInt32(x), `deltas`) AS `deltas`",
+		},
+		{
+			name: "Array(Int16) with arrayMap",
+			column: clickhouse.Column{
+				Name:     "bucket_indexes",
+				Type:     "Array(Int16)",
+				BaseType: "Int16",
+				IsArray:  true,
+			},
+			expected: "arrayMap(x -> toInt32(x), `bucket_indexes`) AS `bucket_indexes`",
+		},
+		{
+			name: "Array(Nullable(Int16)) with arrayMap and coalesce",
+			column: clickhouse.Column{
+				Name:     "optional_bucket_indexes",
+				Type:     "Array(Nullable(Int16))",
+				BaseType: "Int16",
+				IsArray:  true,
+			},
+			expected: "arrayMap(x -> toInt32(coalesce(x, 0)), `optional_bucket_indexes`) AS `optional_bucket_indexes`",
+		},
+
 		// Nullable versions
 		{
 			name: "Nullable(Date) to string",
@@ -164,6 +216,27 @@ func TestGetSelectColumnExpression(t *testing.T) {
 				IsArray:    false,
 			},
 			expected: "toUInt32(`optional_status`) AS `optional_status`",
+		},
+		{
+			name: "Nullable(Int16) to Int32",
+			column: clickhouse.Column{
+				Name:       "optional_bucket_index",
+				Type:       "Nullable(Int16)",
+				BaseType:   "Int16",
+				IsNullable: true,
+				IsArray:    false,
+			},
+			expected: "toInt32(`optional_bucket_index`) AS `optional_bucket_index`",
+		},
+		{
+			name: "LowCardinality(Int16) to Int32",
+			column: clickhouse.Column{
+				Name:     "bucket_kind",
+				Type:     "LowCardinality(Int16)",
+				BaseType: "Int16",
+				IsArray:  false,
+			},
+			expected: "toInt32(`bucket_kind`) AS `bucket_kind`",
 		},
 
 		// Large integer conversions (existing)
@@ -251,6 +324,16 @@ func TestGetSelectColumnExpression(t *testing.T) {
 				IsArray:  false,
 			},
 			expected: "count",
+		},
+		{
+			name: "Int32 - no conversion",
+			column: clickhouse.Column{
+				Name:     "offset",
+				Type:     "Int32",
+				BaseType: "Int32",
+				IsArray:  false,
+			},
+			expected: "offset",
 		},
 		{
 			name: "UInt64 - no conversion",
