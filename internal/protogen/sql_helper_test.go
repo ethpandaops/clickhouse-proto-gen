@@ -545,6 +545,7 @@ func TestQualifyColumns(t *testing.T) {
 		"plus(slot AS y, 1)":                                     "plus(`_t`.`slot` AS y, 1)",
 		"arrayMap(x -> (x * 2), [x])":                            "arrayMap(x -> (x * 2), [`_t`.`x`])",
 		"if(x > 0, arrayMap(x -> if(x > 1, x, 0), [slot]), [x])": "if(`_t`.`x` > 0, arrayMap(x -> if(x > 1, x, 0), [`_t`.`slot`]), [`_t`.`x`])",
+		"arrayMap(x -> {'k': x, 'j': x}, [x])":                   "arrayMap(x -> {'k': x, 'j': x}, [`_t`.`x`])",
 		"concat('slot -> ', toString(slot))":                     "concat('slot -> ', toString(`_t`.`slot`))",
 		"hex(hex)":                                               "hex(`_t`.`hex`)",
 		"concat('x', tup.x, `my col`)":                           "concat('x', `_t`.`tup`.x, `_t`.`my col`)",

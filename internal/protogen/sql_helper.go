@@ -398,9 +398,9 @@ func (l *lambdaScopes) binds(name string) bool {
 
 func (l *lambdaScopes) track(c byte) {
 	switch c {
-	case '(', '[':
+	case '(', '[', '{':
 		l.depth++
-	case ')', ']':
+	case ')', ']', '}':
 		l.depth--
 		l.params = slices.DeleteFunc(l.params, func(p lambdaParam) bool { return p.depth > l.depth })
 	case ',':
