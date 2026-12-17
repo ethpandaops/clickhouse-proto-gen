@@ -14,6 +14,19 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.3-alpine
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: 1
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
     steps:
       - name: checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -24,8 +37,24 @@ jobs:
           go-version: ${{ matrix.go_version }}
           check-latest: true
 
+      - name: Install protoc and protoc-gen-go
+        run: |
+          curl -fsSL -o /tmp/protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-x86_64.zip
+          unzip -q /tmp/protoc.zip -d "$HOME/protoc"
+          echo "$HOME/protoc/bin" >> "$GITHUB_PATH"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
       - name: run tests
+        env:
+          CLICKHOUSE_TEST_DSN: clickhouse://127.0.0.1:9000/default
         run: go test -json ./... > test.json
+
+      - name: Require the ClickHouse round-trip tests to run
+        run: |
+          passed=$(jq -r 'select(.Action == "pass" and ((.Test // "") | endswith("ClickHouseRoundTrip"))) | .Test' test.json | sort -u)
+          echo "$passed"
+          test "$(echo "$passed" | grep -c .)" -eq 2
 
       - name: Annotate tests
         if: always()
