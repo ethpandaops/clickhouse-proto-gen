@@ -393,7 +393,8 @@ alongside legacy timestamps during this compatible migration.
 
 The generated SQL/driver/protobuf integration tests use isolated databases
 named `query_fidelity_test` and `alias_columns_test` and drop them on
-completion. Point them only at a local test server:
+completion. Point them only at a local test server. CI runs them against a
+ClickHouse 26.3 service:
 
 ```bash
 docker run -d --rm --name query-fidelity-test -p 127.0.0.1:19090:9000 \
