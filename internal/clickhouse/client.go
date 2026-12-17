@@ -232,7 +232,7 @@ func (s *service) loadTableColumns(ctx context.Context, database, tableName stri
 			comment,
 			position
 		FROM system.columns
-		WHERE database = ? AND table = ?
+		WHERE database = ? AND table = ? AND default_kind != 'EPHEMERAL'
 		ORDER BY position
 	`
 

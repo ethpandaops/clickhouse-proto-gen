@@ -99,13 +99,17 @@ func (g *Generator) writeFidelityRequestFields(sb *strings.Builder, table *click
 		fmt.Fprintf(sb, "\n  // Exact signed Unix nanosecond filter for %s. Do not combine with its legacy microsecond filter.\n  %s %s_unix_nano = %d%s;\n", col.Name, typ, SanitizeName(col.Name), nanoFieldNumber(&col), annotation)
 	}
 }
-func fidelitySelectExpressions(col *clickhouse.Column) []string {
+func fidelitySelectExpressions(col *clickhouse.Column, table *clickhouse.Table) []string {
 	expressions := []string{}
+	src := "`_t`.`" + col.Name + "`"
+	if col.DefaultKind == defaultKindAlias {
+		src = aliasExpression(col, table)
+	}
 	if hasNullableArrayElements(col) {
-		expressions = append(expressions, fmt.Sprintf("arrayMap(x -> isNull(x), `_t`.`%s`) AS `%s_nulls`", col.Name, SanitizeName(col.Name)))
+		expressions = append(expressions, fmt.Sprintf("arrayMap(x -> isNull(x), %s) AS `%s_nulls`", src, SanitizeName(col.Name)))
 	}
 	if hasNanoCompanion(col) {
-		expressions = append(expressions, fmt.Sprintf("toUnixTimestamp64Nano(`_t`.`%s`) AS `%s_unix_nano`", col.Name, SanitizeName(col.Name)))
+		expressions = append(expressions, fmt.Sprintf("toUnixTimestamp64Nano(%s) AS `%s_unix_nano`", src, SanitizeName(col.Name)))
 	}
 	return expressions
 }
@@ -138,6 +142,11 @@ func (g *Generator) writeNanoFilters(sb *strings.Builder, table *clickhouse.Tabl
 			continue
 		}
 		field := goCamelCase(SanitizeName(col.Name))
+		column, tableColumn := col.Name, "_t."+col.Name
+		if col.DefaultKind == defaultKindAlias {
+			column = aliasExpression(&col, table)
+			tableColumn = column
+		}
 		typ := filterInt64
 		if col.IsNullable {
 			typ = filterNullableInt64
@@ -146,20 +155,20 @@ func (g *Generator) writeNanoFilters(sb *strings.Builder, table *clickhouse.Tabl
 		fmt.Fprintf(sb, "\t\tif req.%s != nil { return SQLQuery{}, fmt.Errorf(%q) }\n", field, "use either "+col.Name+" or "+col.Name+"_unix_nano, not both")
 		fmt.Fprintf(sb, "\t\tswitch filter := req.%sUnixNano.Filter.(type) {\n", field)
 		for _, op := range []struct{ name, sql string }{{"Eq", "="}, {"Ne", "!="}, {"Lt", "<"}, {"Lte", "<="}, {"Gt", ">"}, {"Gte", ">="}} {
-			fmt.Fprintf(sb, "\t\tcase *%s_%s:\n\t\t\tqb.AddCondition(%q, %q, DateTime64NanoValue{filter.%s})\n", typ, op.name, col.Name, op.sql, op.name)
+			fmt.Fprintf(sb, "\t\tcase *%s_%s:\n\t\t\tqb.AddCondition(%q, %q, DateTime64NanoValue{filter.%s})\n", typ, op.name, column, op.sql, op.name)
 		}
 		fmt.Fprintf(sb, "\t\tcase *%s_Between:\n", typ)
 		fmt.Fprintf(sb, "\t\t\tif filter.Between == nil { return SQLQuery{}, fmt.Errorf(\"missing nanosecond range\") }\n")
 		fmt.Fprintf(sb, "\t\t\tmax := filter.Between.Min\n\t\t\tif filter.Between.Max != nil { max = filter.Between.Max.Value }\n")
-		fmt.Fprintf(sb, "\t\t\tqb.AddBetweenCondition(%q, DateTime64NanoValue{filter.Between.Min}, DateTime64NanoValue{max})\n", col.Name)
+		fmt.Fprintf(sb, "\t\t\tqb.AddBetweenCondition(%q, DateTime64NanoValue{filter.Between.Min}, DateTime64NanoValue{max})\n", column)
 		for _, op := range []string{"In", "NotIn"} {
 			fmt.Fprintf(sb, "\t\tcase *%s_%s:\n\t\t\tif filter.%s != nil {\n", typ, op, op)
 			fmt.Fprintf(sb, "\t\t\t\tvalues := make([]interface{}, len(filter.%s.Values))\n\t\t\t\tfor i,v := range filter.%s.Values { values[i] = DateTime64NanoValue{v} }\n", op, op)
-			fmt.Fprintf(sb, "\t\t\t\tqb.Add%sCondition(%q, values)\n\t\t\t}\n", op, col.Name)
+			fmt.Fprintf(sb, "\t\t\t\tqb.Add%sCondition(%q, values)\n\t\t\t}\n", op, column)
 		}
 		if col.IsNullable {
-			fmt.Fprintf(sb, "\t\tcase *%s_IsNull:\n\t\t\tqb.AddIsNullCondition(%q)\n", typ, "_t."+col.Name)
-			fmt.Fprintf(sb, "\t\tcase *%s_IsNotNull:\n\t\t\tqb.AddIsNotNullCondition(%q)\n", typ, "_t."+col.Name)
+			fmt.Fprintf(sb, "\t\tcase *%s_IsNull:\n\t\t\tqb.AddIsNullCondition(%q)\n", typ, tableColumn)
+			fmt.Fprintf(sb, "\t\tcase *%s_IsNotNull:\n\t\t\tqb.AddIsNotNullCondition(%q)\n", typ, tableColumn)
 		}
 		fmt.Fprintf(sb, "\t\tdefault:\n\t\t\treturn SQLQuery{}, fmt.Errorf(\"empty nanosecond filter\")\n\t\t}\n\t}\n")
 	}

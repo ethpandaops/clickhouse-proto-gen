@@ -496,3 +496,63 @@ func readFile(path string) (string, error) {
 	}
 	return string(data), nil
 }
+
+func TestAliasColumnsReadTheirExpression(t *testing.T) {
+	g := newRowTestGenerator(t)
+	table := &clickhouse.Table{
+		Name:       "entities",
+		SortingKey: []string{"slot"},
+		Columns: []clickhouse.Column{
+			{Name: "slot", Type: "UInt32", BaseType: "UInt32", Position: 1},
+			{Name: "seen", Type: "DateTime", BaseType: "DateTime", Position: 2},
+			{Name: "owner", Type: "Nullable(String)", BaseType: "String", IsNullable: true, Position: 3},
+			{Name: "entity", Type: "Nullable(String)", BaseType: "String", IsNullable: true, DefaultKind: "ALIAS", DefaultValue: "owner", Position: 4},
+			{Name: "seen_hour", Type: "DateTime", BaseType: "DateTime", DefaultKind: "ALIAS", DefaultValue: "toStartOfHour(seen)", Position: 5},
+			{Name: "label", Type: "String", BaseType: "String", DefaultKind: "ALIAS", DefaultValue: `concat(ifNull(entity, ''), '\'s')`, Position: 6},
+			{Name: "slot_x2", Type: "UInt64", BaseType: "UInt64", DefaultKind: "MATERIALIZED", DefaultValue: "slot * 2", Position: 7},
+			{Name: "seen_day", Type: "Date", BaseType: "Date", DefaultKind: "ALIAS", DefaultValue: "toDate(seen)", Position: 8},
+		},
+	}
+	require.NoError(t, g.Generate([]*clickhouse.Table{table}))
+	code, err := os.ReadFile(g.config.OutputDir + "/entities.go")
+	require.NoError(t, err)
+	generated := string(code)
+
+	entity := "CAST(`_t`.`owner` AS Nullable(String))"
+	seenHour := "CAST(toStartOfHour(`_t`.`seen`) AS DateTime)"
+	seenDay := "CAST(toDate(`_t`.`seen`) AS Date)"
+	label := `CAST(concat(ifNull(` + entity + `, ''), '\\'s') AS String)`
+	columns := `columns := []string{"slot", "toUnixTimestamp(` + "`seen`) AS `seen`" + `", "owner", "` +
+		entity + " AS `entity`" + `", "toUnixTimestamp(` + seenHour + ") AS `seen_hour`" + `", "` +
+		label + " AS `label`" + `", "slot_x2", "toString(` + seenDay + ") AS `seen_day`" + `"}`
+	assert.Equal(t, 2, strings.Count(generated, columns), "List and Get select the alias expressions")
+	assert.Contains(t, generated, `qb.AddCondition("`+entity+`", "=", filter.Eq)`)
+	assert.Contains(t, generated, `qb.AddCondition("`+seenHour+`", "=", DateTimeValue{filter.Eq})`)
+	assert.Contains(t, generated, `BuildOrderByClause(orderFields, map[string]string{"entity": "`+entity+`", "seen_hour": "`+seenHour+`", "label": "`+label+`", "seen_day": "`+seenDay+`"})`)
+	assert.Contains(t, generated, `qb.AddLikeCondition("toString(`+seenDay+`)", filter.StartsWith + "%")`)
+	assert.NotContains(t, generated, `AddCondition("entity"`)
+}
+
+func TestQualifyColumns(t *testing.T) {
+	table := &clickhouse.Table{Columns: []clickhouse.Column{
+		{Name: "x"}, {Name: "y"}, {Name: "slot"}, {Name: "hex"}, {Name: "tup"}, {Name: "my col"},
+		{Name: "entity", Type: "String", DefaultKind: "ALIAS", DefaultValue: "hex"},
+	}}
+	for expr, want := range map[string]string{
+		"x + y":                          "`_t`.`x` + `_t`.`y`",
+		"arrayMap(x -> (x * 2), [slot])": "arrayMap(x -> (x * 2), [`_t`.`slot`])",
+		"arrayMap((x, y) -> (x + y), [slot], [slot])":            "arrayMap((x, y) -> (x + y), [`_t`.`slot`], [`_t`.`slot`])",
+		"plus(slot AS y, 1)":                                     "plus(`_t`.`slot` AS y, 1)",
+		"arrayMap(x -> (x * 2), [x])":                            "arrayMap(x -> (x * 2), [`_t`.`x`])",
+		"if(x > 0, arrayMap(x -> if(x > 1, x, 0), [slot]), [x])": "if(`_t`.`x` > 0, arrayMap(x -> if(x > 1, x, 0), [`_t`.`slot`]), [`_t`.`x`])",
+		"arrayMap(x -> {'k': x, 'j': x}, [x])":                   "arrayMap(x -> {'k': x, 'j': x}, [`_t`.`x`])",
+		"concat('slot -> ', toString(slot))":                     "concat('slot -> ', toString(`_t`.`slot`))",
+		"hex(hex)":                                               "hex(`_t`.`hex`)",
+		"concat('x', tup.x, `my col`)":                           "concat('x', `_t`.`tup`.x, `_t`.`my col`)",
+		`concat('it\'s slot', entity)`:                           "concat('it\\'s slot', CAST(`_t`.`hex` AS String))",
+		"slot * 1e10 + 0x1F":                                     "`_t`.`slot` * 1e10 + 0x1F",
+		"basis":                                                  "basis",
+	} {
+		assert.Equal(t, want, qualifyColumns(expr, table), expr)
+	}
+}

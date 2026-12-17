@@ -1,0 +1,112 @@
+package fidelity
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+)
+
+func TestAliasColumns(t *testing.T) {
+	opts, err := clickhouse.ParseDSN(os.Getenv("CLICKHOUSE_TEST_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Auth.Database = "alias_columns_test"
+	conn, err := clickhouse.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	list := func(req *ListEntitiesRequest) []*Entities {
+		t.Helper()
+		req.Slot = &UInt32Filter{Filter: &UInt32Filter_Gte{Gte: 1}}
+		q, err := BuildListEntitiesQuery(req, WithFinal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.Query(context.Background(), q.Query, q.Args...)
+		if err != nil {
+			t.Fatalf("%v: %s", err, q.Query)
+		}
+		defer rows.Close()
+		var result []*Entities
+		for rows.Next() {
+			var row EntitiesRow
+			if err := rows.ScanStruct(&row); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row.ToProto())
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	slots := func(rows []*Entities) []uint32 {
+		result := make([]uint32, 0, len(rows))
+		for _, row := range rows {
+			result = append(result, row.GetSlot())
+		}
+		return result
+	}
+	same := func(got, want []uint32) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+	firstHour := uint32(time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC).Unix())
+	firstSeenNs := time.Date(2026, 12, 17, 13, 45, 10, 1, time.UTC).UnixNano()
+
+	// Both shards hold every row, so each row comes back twice.
+	rows := list(&ListEntitiesRequest{OrderBy: "entity desc"})
+	if got := slots(rows); !same(got, []uint32{1, 1, 2, 2}) {
+		t.Fatalf("order_by entity desc: got slots %v", got)
+	}
+	lido := rows[0]
+	if lido.GetEntity().GetValue() != "lido" || lido.GetOwner().GetValue() != "lido" {
+		t.Fatalf("entity %q, owner %q", lido.GetEntity().GetValue(), lido.GetOwner().GetValue())
+	}
+	if lido.GetSeenHour() != firstHour || lido.GetLabel() != "lido's" || lido.GetSlotX2() != 2 {
+		t.Fatalf("seen_hour %d, label %q, slot_x2 %d", lido.GetSeenHour(), lido.GetLabel(), lido.GetSlotX2())
+	}
+	if lido.GetSeenNsUnixNano() != firstSeenNs || lido.GetSeenNs() != firstSeenNs/1000 {
+		t.Fatalf("seen_ns %d, seen_ns_unix_nano %d", lido.GetSeenNs(), lido.GetSeenNsUnixNano())
+	}
+	if lido.GetSeenDay() != "2026-12-17" || len(lido.GetDoubled()) != 1 || lido.GetDoubled()[0] != 2 {
+		t.Fatalf("seen_day %q, doubled %v", lido.GetSeenDay(), lido.GetDoubled())
+	}
+	if lido.ProtoReflect().Descriptor().Fields().ByName("raw") != nil {
+		t.Fatal("EPHEMERAL column raw is a field")
+	}
+
+	byEntity := list(&ListEntitiesRequest{Entity: &NullableStringFilter{Filter: &NullableStringFilter_Eq{Eq: "coinbase"}}, OrderBy: "label"})
+	if got := slots(byEntity); !same(got, []uint32{2, 2}) {
+		t.Fatalf("entity filter: got slots %v", got)
+	}
+	byHour := list(&ListEntitiesRequest{SeenHour: &UInt32Filter{Filter: &UInt32Filter_Eq{Eq: firstHour}}, OrderBy: "seen_hour"})
+	if got := slots(byHour); !same(got, []uint32{1, 1}) {
+		t.Fatalf("seen_hour filter: got slots %v", got)
+	}
+	byDay := list(&ListEntitiesRequest{SeenDay: &StringFilter{Filter: &StringFilter_StartsWith{StartsWith: "2026-12-17"}}})
+	if got := slots(byDay); len(got) != 4 {
+		t.Fatalf("seen_day starts_with filter: got slots %v", got)
+	}
+	byNs := list(&ListEntitiesRequest{SeenNsUnixNano: &Int64Filter{Filter: &Int64Filter_Eq{Eq: firstSeenNs}}, OrderBy: "seen_ns desc"})
+	if got := slots(byNs); !same(got, []uint32{1, 1}) {
+		t.Fatalf("seen_ns_unix_nano filter: got slots %v", got)
+	}
+	byMicros := list(&ListEntitiesRequest{SeenNs: &Int64Filter{Filter: &Int64Filter_Gt{Gt: firstSeenNs/1000 + 1}}})
+	if got := slots(byMicros); !same(got, []uint32{2, 2}) {
+		t.Fatalf("seen_ns filter: got slots %v", got)
+	}
+}

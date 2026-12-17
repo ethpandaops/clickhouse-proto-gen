@@ -184,13 +184,13 @@ func (qb *QueryBuilder) AddCondition(column, operator string, value interface{})
 		// For DateTime64 values, use table alias _t. to reference original column and avoid
 		// collision with SELECT aliases. Wrap parameter with toInt64() to prevent ClickHouse
 		// Go driver from auto-casting uint64 values to DateTime64 type.
-		qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s %s fromUnixTimestamp64Micro(toInt64(%s))", column, operator, placeholder))
+		qb.conditions = append(qb.conditions, fmt.Sprintf("%s %s fromUnixTimestamp64Micro(toInt64(%s))", tableColumn(column), operator, placeholder))
 		qb.args = append(qb.args, v.Timestamp)
 	case DateTime64NanoValue:
 		// For DateTime64 values, use table alias _t. to reference original column and avoid
 		// collision with SELECT aliases. Wrap parameter with toInt64() to prevent ClickHouse
 		// Go driver from auto-casting uint64 values to DateTime64 type.
-		qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s %s fromUnixTimestamp64Nano(toInt64(%s))", column, operator, placeholder))
+		qb.conditions = append(qb.conditions, fmt.Sprintf("%s %s fromUnixTimestamp64Nano(toInt64(%s))", tableColumn(column), operator, placeholder))
 		qb.args = append(qb.args, v.Timestamp)
 	default:
 		// Regular value
@@ -218,14 +218,14 @@ func (qb *QueryBuilder) AddBetweenCondition(column string, minValue, maxValue in
 	case DateTime64Value:
 		minV := minValue.(DateTime64Value)
 		maxV := maxValue.(DateTime64Value)
-		qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s BETWEEN fromUnixTimestamp64Micro(toInt64(%s)) AND fromUnixTimestamp64Micro(toInt64(%s))",
-			column, placeholderMin, placeholderMax))
+		qb.conditions = append(qb.conditions, fmt.Sprintf("%s BETWEEN fromUnixTimestamp64Micro(toInt64(%s)) AND fromUnixTimestamp64Micro(toInt64(%s))",
+			tableColumn(column), placeholderMin, placeholderMax))
 		qb.args = append(qb.args, minV.Timestamp, maxV.Timestamp)
 	case DateTime64NanoValue:
 		minV := minValue.(DateTime64NanoValue)
 		maxV := maxValue.(DateTime64NanoValue)
-		qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s BETWEEN fromUnixTimestamp64Nano(toInt64(%s)) AND fromUnixTimestamp64Nano(toInt64(%s))",
-			column, placeholderMin, placeholderMax))
+		qb.conditions = append(qb.conditions, fmt.Sprintf("%s BETWEEN fromUnixTimestamp64Nano(toInt64(%s)) AND fromUnixTimestamp64Nano(toInt64(%s))",
+			tableColumn(column), placeholderMin, placeholderMax))
 		qb.args = append(qb.args, minV.Timestamp, maxV.Timestamp)
 	default:
 		qb.conditions = append(qb.conditions, fmt.Sprintf("%s BETWEEN %s AND %s", column, placeholderMin, placeholderMax))
@@ -260,7 +260,7 @@ func (qb *QueryBuilder) AddInCondition(column string, values []interface{}) {
 				qb.args = append(qb.args, dt.Timestamp)
 				qb.argCounter++
 			}
-			qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s IN (%s)", column, strings.Join(placeholders, ", ")))
+			qb.conditions = append(qb.conditions, fmt.Sprintf("%s IN (%s)", tableColumn(column), strings.Join(placeholders, ", ")))
 			return
 		case DateTime64NanoValue:
 			placeholders := make([]string, len(values))
@@ -270,7 +270,7 @@ func (qb *QueryBuilder) AddInCondition(column string, values []interface{}) {
 				qb.args = append(qb.args, dt.Timestamp)
 				qb.argCounter++
 			}
-			qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s IN (%s)", column, strings.Join(placeholders, ", ")))
+			qb.conditions = append(qb.conditions, fmt.Sprintf("%s IN (%s)", tableColumn(column), strings.Join(placeholders, ", ")))
 			return
 		}
 	}
@@ -312,7 +312,7 @@ func (qb *QueryBuilder) AddNotInCondition(column string, values []interface{}) {
 				qb.args = append(qb.args, dt.Timestamp)
 				qb.argCounter++
 			}
-			qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s NOT IN (%s)", column, strings.Join(placeholders, ", ")))
+			qb.conditions = append(qb.conditions, fmt.Sprintf("%s NOT IN (%s)", tableColumn(column), strings.Join(placeholders, ", ")))
 			return
 		case DateTime64NanoValue:
 			placeholders := make([]string, len(values))
@@ -322,7 +322,7 @@ func (qb *QueryBuilder) AddNotInCondition(column string, values []interface{}) {
 				qb.args = append(qb.args, dt.Timestamp)
 				qb.argCounter++
 			}
-			qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s NOT IN (%s)", column, strings.Join(placeholders, ", ")))
+			qb.conditions = append(qb.conditions, fmt.Sprintf("%s NOT IN (%s)", tableColumn(column), strings.Join(placeholders, ", ")))
 			return
 		}
 	}
@@ -480,7 +480,7 @@ func (qb *QueryBuilder) AddDateTimeNotInCondition(column string, timestamps []ui
 func (qb *QueryBuilder) AddDateTime64Condition(column, operator string, unixTimestamp uint64) {
 	placeholder := qb.formatVariable(qb.argCounter)
 	// Use _t. prefix and toInt64() wrapper to avoid driver auto-casting
-	qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s %s fromUnixTimestamp64Micro(toInt64(%s))", column, operator, placeholder))
+	qb.conditions = append(qb.conditions, fmt.Sprintf("%s %s fromUnixTimestamp64Micro(toInt64(%s))", tableColumn(column), operator, placeholder))
 	qb.args = append(qb.args, unixTimestamp)
 	qb.argCounter++
 }
@@ -491,8 +491,8 @@ func (qb *QueryBuilder) AddDateTime64BetweenCondition(column string, minTimestam
 	qb.argCounter++
 	placeholderMax := qb.formatVariable(qb.argCounter)
 	qb.argCounter++
-	qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s BETWEEN fromUnixTimestamp64Micro(toInt64(%s)) AND fromUnixTimestamp64Micro(toInt64(%s))",
-		column, placeholderMin, placeholderMax))
+	qb.conditions = append(qb.conditions, fmt.Sprintf("%s BETWEEN fromUnixTimestamp64Micro(toInt64(%s)) AND fromUnixTimestamp64Micro(toInt64(%s))",
+		tableColumn(column), placeholderMin, placeholderMax))
 	qb.args = append(qb.args, minTimestamp, maxTimestamp)
 }
 
@@ -507,7 +507,7 @@ func (qb *QueryBuilder) AddDateTime64InCondition(column string, timestamps []uin
 		qb.args = append(qb.args, ts)
 		qb.argCounter++
 	}
-	qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s IN (%s)", column, strings.Join(placeholders, ", ")))
+	qb.conditions = append(qb.conditions, fmt.Sprintf("%s IN (%s)", tableColumn(column), strings.Join(placeholders, ", ")))
 }
 
 // AddDateTime64NotInCondition adds a NOT IN condition for DateTime64 columns
@@ -521,7 +521,7 @@ func (qb *QueryBuilder) AddDateTime64NotInCondition(column string, timestamps []
 		qb.args = append(qb.args, ts)
 		qb.argCounter++
 	}
-	qb.conditions = append(qb.conditions, fmt.Sprintf("_t.%s NOT IN (%s)", column, strings.Join(placeholders, ", ")))
+	qb.conditions = append(qb.conditions, fmt.Sprintf("%s NOT IN (%s)", tableColumn(column), strings.Join(placeholders, ", ")))
 }
 
 // GetWhereClause returns the WHERE clause if conditions exist
@@ -743,21 +743,35 @@ func ParseOrderBy(orderBy string, validFields []string) ([]OrderByField, error) 
 }
 
 // BuildOrderByClause builds an ORDER BY clause that sorts by the table's columns (_t), not by the converted SELECT aliases.
-func BuildOrderByClause(fields []OrderByField) string {
+// aliasExpressions maps each ALIAS column to the expression it sorts by.
+func BuildOrderByClause(fields []OrderByField, aliasExpressions map[string]string) string {
 	if len(fields) == 0 {
 		return ""
 	}
 
 	var parts []string
 	for _, f := range fields {
-		if f.Desc {
-			parts = append(parts, fmt.Sprintf("_t.%s DESC", f.Field))
-		} else {
-			parts = append(parts, "_t."+f.Field)
+		column, ok := aliasExpressions[f.Field]
+		if !ok {
+			column = tableColumn(f.Field)
 		}
+		if f.Desc {
+			column += " DESC"
+		}
+		parts = append(parts, column)
 	}
 
 	return " ORDER BY " + strings.Join(parts, ", ")
+}
+
+// tableColumn names a column of the queried table (_t) rather than the SELECT
+// alias of the same name. Expressions, such as those of ALIAS columns, already
+// name the table's columns.
+func tableColumn(column string) string {
+	if strings.Contains(column, "(") {
+		return column
+	}
+	return "_t." + column
 }
 
 // validColumnNamePattern is compiled once for performance
