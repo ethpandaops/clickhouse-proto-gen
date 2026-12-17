@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ethpandaops/clickhouse-proto-gen/internal/clickhouse"
@@ -24,6 +25,8 @@ const (
 	clickhouseDecimal64  = "Decimal64"
 	clickhouseDecimal128 = "Decimal128"
 	clickhouseDecimal256 = "Decimal256"
+
+	defaultKindAlias = "ALIAS"
 )
 
 // GenerateSQLHelpers generates SQL query builder helpers for all tables
@@ -155,23 +158,29 @@ func getDefaultValueForType(baseType string) string {
 // UInt8/UInt16 are converted to UInt32, and Date/Date32 are converted to string.
 // Arrays with nullable elements are wrapped with coalesce() to replace NULLs.
 // FixedString fields with zero bytes are converted to NULL.
+// ALIAS columns read their alias expression (see aliasExpression).
+// The result is the content of a Go string literal.
 //
 //nolint:gocyclo // High complexity is inherent to type mapping logic
-func getSelectColumnExpression(col *clickhouse.Column, tableName string, convConfig *config.ConversionConfig) string {
+func getSelectColumnExpression(col *clickhouse.Column, table *clickhouse.Table, convConfig *config.ConversionConfig) string {
 	hasNullable := hasNullableArrayElements(col)
+	src := "`" + col.Name + "`"
+	if col.DefaultKind == defaultKindAlias {
+		src = goStringContent(aliasExpression(col, table))
+	}
 
 	// PRIORITY 1: Check if this Int64/UInt64 should be converted to string for JavaScript precision
-	if (col.BaseType == typeUInt64 || col.BaseType == typeInt64) && convConfig.ShouldConvertToString(tableName, col.Name) {
+	if (col.BaseType == typeUInt64 || col.BaseType == typeInt64) && convConfig.ShouldConvertToString(table.Name, col.Name) {
 		if col.IsArray {
 			if hasNullable {
 				// Array(Nullable(Int64/UInt64)) → Array(String) with NULL handling
-				return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, 0)), `%s`) AS `%s`", col.Name, col.Name)
+				return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, 0)), %s) AS `%s`", src, col.Name)
 			}
 			// Array(Int64/UInt64) → Array(String)
-			return fmt.Sprintf("arrayMap(x -> toString(x), `%s`) AS `%s`", col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toString(x), %s) AS `%s`", src, col.Name)
 		}
 		// Regular Int64/UInt64 → String
-		return fmt.Sprintf("toString(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toString(%s) AS `%s`", src, col.Name)
 	}
 
 	// Handle FixedString types - convert zero-byte strings to NULL
@@ -179,7 +188,7 @@ func getSelectColumnExpression(col *clickhouse.Column, tableName string, convCon
 	// Check BaseType first (handles Nullable(FixedString(N))), then parse full Type for length
 	if col.BaseType == typeFixedString {
 		if isFixed, length := IsFixedString(col.Type); isFixed {
-			return fmt.Sprintf("NULLIF(`%s`, repeat('\\x00', %d)) AS `%s`", col.Name, length, col.Name)
+			return fmt.Sprintf("NULLIF(%s, repeat('\\x00', %d)) AS `%s`", src, length, col.Name)
 		}
 	}
 
@@ -187,51 +196,51 @@ func getSelectColumnExpression(col *clickhouse.Column, tableName string, convCon
 	if col.IsArray && col.BaseType == clickhouseDateTime {
 		if hasNullable {
 			defVal := getDefaultValueForType(col.BaseType)
-			return fmt.Sprintf("arrayMap(x -> toUnixTimestamp(coalesce(x, %s)), `%s`) AS `%s`", defVal, col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toUnixTimestamp(coalesce(x, %s)), %s) AS `%s`", defVal, src, col.Name)
 		}
-		return fmt.Sprintf("arrayMap(x -> toUnixTimestamp(x), `%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("arrayMap(x -> toUnixTimestamp(x), %s) AS `%s`", src, col.Name)
 	}
 	if col.IsArray && col.BaseType == clickhouseDateTime64 {
 		if hasNullable {
 			defVal := getDefaultValueForType(col.BaseType)
-			return fmt.Sprintf("arrayMap(x -> toUnixTimestamp64Micro(coalesce(x, %s)), `%s`) AS `%s`", defVal, col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toUnixTimestamp64Micro(coalesce(x, %s)), %s) AS `%s`", defVal, src, col.Name)
 		}
-		return fmt.Sprintf("arrayMap(x -> toUnixTimestamp64Micro(x), `%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("arrayMap(x -> toUnixTimestamp64Micro(x), %s) AS `%s`", src, col.Name)
 	}
 
 	// Handle Array(Date) and Array(Date32) types with arrayMap transformation
 	if col.IsArray && (col.BaseType == clickhouseDate || col.BaseType == clickhouseDate32) {
 		if hasNullable {
 			defVal := getDefaultValueForType(col.BaseType)
-			return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, %s)), `%s`) AS `%s`", defVal, col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, %s)), %s) AS `%s`", defVal, src, col.Name)
 		}
-		return fmt.Sprintf("arrayMap(x -> toString(x), `%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("arrayMap(x -> toString(x), %s) AS `%s`", src, col.Name)
 	}
 
 	// Handle Array(UInt8) and Array(UInt16) types with arrayMap transformation
 	if col.IsArray && (col.BaseType == clickhouseUInt8 || col.BaseType == clickhouseUInt16) {
 		if hasNullable {
-			return fmt.Sprintf("arrayMap(x -> toUInt32(coalesce(x, 0)), `%s`) AS `%s`", col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toUInt32(coalesce(x, 0)), %s) AS `%s`", src, col.Name)
 		}
-		return fmt.Sprintf("arrayMap(x -> toUInt32(x), `%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("arrayMap(x -> toUInt32(x), %s) AS `%s`", src, col.Name)
 	}
 
 	// Handle regular DateTime types
 	if col.BaseType == clickhouseDateTime {
-		return fmt.Sprintf("toUnixTimestamp(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toUnixTimestamp(%s) AS `%s`", src, col.Name)
 	}
 	if col.BaseType == clickhouseDateTime64 {
-		return fmt.Sprintf("toUnixTimestamp64Micro(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toUnixTimestamp64Micro(%s) AS `%s`", src, col.Name)
 	}
 
 	// Handle Date and Date32 types (convert to string for Go scanning)
 	if col.BaseType == clickhouseDate || col.BaseType == clickhouseDate32 {
-		return fmt.Sprintf("toString(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toString(%s) AS `%s`", src, col.Name)
 	}
 
 	// Handle UInt8 and UInt16 types (convert to UInt32 for Go scanning)
 	if col.BaseType == clickhouseUInt8 || col.BaseType == clickhouseUInt16 {
-		return fmt.Sprintf("toUInt32(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toUInt32(%s) AS `%s`", src, col.Name)
 	}
 
 	// Handle Decimal types (convert to string to preserve precision)
@@ -240,33 +249,126 @@ func getSelectColumnExpression(col *clickhouse.Column, tableName string, convCon
 		col.BaseType == clickhouseDecimal256 {
 		if col.IsArray {
 			if hasNullable {
-				return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, 0)), `%s`) AS `%s`", col.Name, col.Name)
+				return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, 0)), %s) AS `%s`", src, col.Name)
 			}
-			return fmt.Sprintf("arrayMap(x -> toString(x), `%s`) AS `%s`", col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toString(x), %s) AS `%s`", src, col.Name)
 		}
-		return fmt.Sprintf("toString(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toString(%s) AS `%s`", src, col.Name)
 	}
 
 	// Handle large integer types that need string conversion
 	if needsStringConversion(col) {
 		if col.IsArray {
 			if hasNullable {
-				return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, 0)), `%s`) AS `%s`", col.Name, col.Name)
+				return fmt.Sprintf("arrayMap(x -> toString(coalesce(x, 0)), %s) AS `%s`", src, col.Name)
 			}
-			return fmt.Sprintf("arrayMap(x -> toString(x), `%s`) AS `%s`", col.Name, col.Name)
+			return fmt.Sprintf("arrayMap(x -> toString(x), %s) AS `%s`", src, col.Name)
 		}
-		return fmt.Sprintf("toString(`%s`) AS `%s`", col.Name, col.Name)
+		return fmt.Sprintf("toString(%s) AS `%s`", src, col.Name)
 	}
 
 	// Handle any remaining arrays with nullable elements that don't need type conversion
 	// but still need NULL handling (e.g., Array(Nullable(UInt64)))
 	if col.IsArray && hasNullable {
 		defVal := getDefaultValueForType(col.BaseType)
-		return fmt.Sprintf("arrayMap(x -> coalesce(x, %s), `%s`) AS `%s`", defVal, col.Name, col.Name)
+		return fmt.Sprintf("arrayMap(x -> coalesce(x, %s), %s) AS `%s`", defVal, src, col.Name)
+	}
+
+	if col.DefaultKind == defaultKindAlias {
+		return fmt.Sprintf("%s AS `%s`", src, col.Name)
 	}
 
 	// Default: return column name as-is
 	return col.Name
+}
+
+// goStringContent escapes SQL for the inside of a Go string literal, as the
+// generated code passes select expressions and filter columns.
+func goStringContent(sql string) string {
+	quoted := strconv.Quote(sql)
+	return quoted[1 : len(quoted)-1]
+}
+
+// aliasExpression returns the SQL that computes an ALIAS column. On a
+// Distributed table ClickHouse rejects a query that names an ALIAS column
+// beside a column the alias reads (NUMBER_OF_COLUMNS_DOESNT_MATCH), so
+// generated queries select, filter and sort ALIAS columns by this expression.
+func aliasExpression(col *clickhouse.Column, table *clickhouse.Table) string {
+	return fmt.Sprintf("CAST(%s AS %s)", qualifyColumns(col.DefaultValue, table), col.Type)
+}
+
+// aliasExpressionsLiteral returns a Go map literal from each ALIAS column of
+// table to its expression, or nil when the table has none.
+func aliasExpressionsLiteral(table *clickhouse.Table) string {
+	var aliases []string
+	for i := range table.Columns {
+		if col := &table.Columns[i]; col.DefaultKind == defaultKindAlias {
+			aliases = append(aliases, fmt.Sprintf("%q: %q", col.Name, aliasExpression(col, table)))
+		}
+	}
+	if len(aliases) == 0 {
+		return "nil"
+	}
+	return "map[string]string{" + strings.Join(aliases, ", ") + "}"
+}
+
+// qualifyColumns makes the table's columns in a ClickHouse expression read the
+// table (_t) rather than SELECT aliases of the same name, and replaces ALIAS
+// columns with their own expressions.
+func qualifyColumns(expr string, table *clickhouse.Table) string {
+	columns := make(map[string]*clickhouse.Column, len(table.Columns))
+	for i := range table.Columns {
+		columns[table.Columns[i].Name] = &table.Columns[i]
+	}
+
+	var out strings.Builder
+	for i := 0; i < len(expr); {
+		end := i + 1
+		var name string
+		switch c := expr[i]; {
+		case c == '\'' || c == '`' || c == '"':
+			end = quotedEnd(expr, i)
+			if c != '\'' {
+				name = strings.ReplaceAll(expr[i+1:max(i+1, end-1)], `\`, "")
+			}
+		case isIdentifierByte(c):
+			for end < len(expr) && isIdentifierByte(expr[end]) {
+				end++
+			}
+			name = expr[i:end]
+		}
+
+		col, ok := columns[name]
+		switch {
+		case !ok || strings.HasSuffix(strings.TrimRight(expr[:i], " "), ".") || strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "("):
+			out.WriteString(expr[i:end])
+		case col.DefaultKind == defaultKindAlias:
+			out.WriteString(aliasExpression(col, table))
+		default:
+			fmt.Fprintf(&out, "`_t`.`%s`", name)
+		}
+		i = end
+	}
+
+	return out.String()
+}
+
+// quotedEnd returns the index after the quote that closes the string literal or
+// quoted identifier starting at start. A backslash escapes the next character.
+func quotedEnd(expr string, start int) int {
+	for i := start + 1; i < len(expr); i++ {
+		switch expr[i] {
+		case '\\':
+			i++
+		case expr[start]:
+			return i + 1
+		}
+	}
+	return len(expr)
+}
+
+func isIdentifierByte(c byte) bool {
+	return c == '_' || c >= 0x80 || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
 }
 
 // writeSQLBuilderFunction generates the SQL query builder function for a List request
@@ -348,7 +450,7 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 	fmt.Fprintf(sb, "\t\tif err != nil {\n")
 	fmt.Fprintf(sb, "\t\t\treturn SQLQuery{}, fmt.Errorf(\"invalid order_by: %%w\", err)\n")
 	fmt.Fprintf(sb, "\t\t}\n")
-	fmt.Fprintf(sb, "\t\torderByClause = BuildOrderByClause(orderFields)\n")
+	fmt.Fprintf(sb, "\t\torderByClause = BuildOrderByClause(orderFields, %s)\n", aliasExpressionsLiteral(table))
 	fmt.Fprintf(sb, "\t} else {\n")
 	if len(table.SortingKey) > 0 {
 		fmt.Fprintf(sb, "\t\t// Default sorting by primary key\n")
@@ -373,9 +475,9 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 		if i > 0 {
 			fmt.Fprintf(sb, ", ")
 		}
-		colExpr := getSelectColumnExpression(&col, table.Name, &g.config.Conversion)
+		colExpr := getSelectColumnExpression(&col, table, &g.config.Conversion)
 		fmt.Fprintf(sb, "\"%s\"", colExpr)
-		for _, expr := range fidelitySelectExpressions(&col) {
+		for _, expr := range fidelitySelectExpressions(&col, table) {
 			fmt.Fprintf(sb, ", %q", expr)
 		}
 	}
@@ -462,9 +564,9 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 			if i > 0 {
 				fmt.Fprintf(sb, ", ")
 			}
-			colExpr := getSelectColumnExpression(&col, table.Name, &g.config.Conversion)
+			colExpr := getSelectColumnExpression(&col, table, &g.config.Conversion)
 			fmt.Fprintf(sb, "\"%s\"", colExpr)
-			for _, expr := range fidelitySelectExpressions(&col) {
+			for _, expr := range fidelitySelectExpressions(&col, table) {
 				fmt.Fprintf(sb, ", %q", expr)
 			}
 		}
@@ -547,9 +649,9 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 		if i > 0 {
 			fmt.Fprintf(sb, ", ")
 		}
-		colExpr := getSelectColumnExpression(&col, table.Name, &g.config.Conversion)
+		colExpr := getSelectColumnExpression(&col, table, &g.config.Conversion)
 		fmt.Fprintf(sb, "\"%s\"", colExpr)
-		for _, expr := range fidelitySelectExpressions(&col) {
+		for _, expr := range fidelitySelectExpressions(&col, table) {
 			fmt.Fprintf(sb, ", %q", expr)
 		}
 	}
@@ -605,7 +707,9 @@ func (g *Generator) writeAllFilterConditions(sb *strings.Builder, table *clickho
 
 // writeFilterCondition generates code to convert a filter to QueryBuilder conditions
 func (g *Generator) writeFilterCondition(sb *strings.Builder, table *clickhouse.Table, columnName, fieldName string, column *clickhouse.Column, isPrimary bool) {
-	if hasNullableArrayElements(column) {
+	if column.DefaultKind == defaultKindAlias {
+		columnName = goStringContent(aliasExpression(column, table))
+	} else if hasNullableArrayElements(column) {
 		columnName = "_t." + columnName
 	}
 	pascalFieldName := goCamelCase(fieldName)

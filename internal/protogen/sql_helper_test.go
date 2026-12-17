@@ -496,3 +496,36 @@ func readFile(path string) (string, error) {
 	}
 	return string(data), nil
 }
+
+func TestAliasColumnsReadTheirExpression(t *testing.T) {
+	g := newRowTestGenerator(t)
+	table := &clickhouse.Table{
+		Name:       "entities",
+		SortingKey: []string{"slot"},
+		Columns: []clickhouse.Column{
+			{Name: "slot", Type: "UInt32", BaseType: "UInt32", Position: 1},
+			{Name: "seen", Type: "DateTime", BaseType: "DateTime", Position: 2},
+			{Name: "owner", Type: "Nullable(String)", BaseType: "String", IsNullable: true, Position: 3},
+			{Name: "entity", Type: "Nullable(String)", BaseType: "String", IsNullable: true, DefaultKind: "ALIAS", DefaultValue: "owner", Position: 4},
+			{Name: "seen_hour", Type: "DateTime", BaseType: "DateTime", DefaultKind: "ALIAS", DefaultValue: "toStartOfHour(seen)", Position: 5},
+			{Name: "label", Type: "String", BaseType: "String", DefaultKind: "ALIAS", DefaultValue: `concat(ifNull(entity, ''), '\'s')`, Position: 6},
+			{Name: "slot_x2", Type: "UInt64", BaseType: "UInt64", DefaultKind: "MATERIALIZED", DefaultValue: "slot * 2", Position: 7},
+		},
+	}
+	require.NoError(t, g.Generate([]*clickhouse.Table{table}))
+	code, err := os.ReadFile(g.config.OutputDir + "/entities.go")
+	require.NoError(t, err)
+	generated := string(code)
+
+	entity := "CAST(`_t`.`owner` AS Nullable(String))"
+	seenHour := "CAST(toStartOfHour(`_t`.`seen`) AS DateTime)"
+	label := `CAST(concat(ifNull(` + entity + `, ''), '\\'s') AS String)`
+	columns := `columns := []string{"slot", "toUnixTimestamp(` + "`seen`) AS `seen`" + `", "owner", "` +
+		entity + " AS `entity`" + `", "toUnixTimestamp(` + seenHour + ") AS `seen_hour`" + `", "` +
+		label + " AS `label`" + `", "slot_x2"}`
+	assert.Equal(t, 2, strings.Count(generated, columns), "List and Get select the alias expressions")
+	assert.Contains(t, generated, `qb.AddCondition("`+entity+`", "=", filter.Eq)`)
+	assert.Contains(t, generated, `qb.AddCondition("`+seenHour+`", "=", DateTimeValue{filter.Eq})`)
+	assert.Contains(t, generated, `BuildOrderByClause(orderFields, map[string]string{"entity": "`+entity+`", "seen_hour": "`+seenHour+`", "label": "`+label+`"})`)
+	assert.NotContains(t, generated, `AddCondition("entity"`)
+}

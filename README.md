@@ -391,9 +391,9 @@ change raw ClickHouse storage or migrate any database tables. The bitmap adds
 one packed boolean per nullable array element; nanosecond values are emitted
 alongside legacy timestamps during this compatible migration.
 
-The generated SQL/driver/protobuf integration test uses an isolated database
-named `query_fidelity_test` and drops it on completion. Point it only at a local
-test server:
+The generated SQL/driver/protobuf integration tests use isolated databases
+named `query_fidelity_test` and `alias_columns_test` and drop them on
+completion. Point them only at a local test server:
 
 ```bash
 docker run -d --rm --name query-fidelity-test -p 127.0.0.1:19090:9000 \
@@ -401,10 +401,12 @@ docker run -d --rm --name query-fidelity-test -p 127.0.0.1:19090:9000 \
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
 # Install protoc as well, and put protoc-gen-go on PATH.
 CLICKHOUSE_TEST_DSN=clickhouse://127.0.0.1:19090/default \
-  go test ./internal/protogen -run TestFidelity -v
+  go test ./internal/protogen -run ClickHouseRoundTrip -v
 docker stop query-fidelity-test
 ```
 
-The test compiles newly generated helpers, scans real query results, round-trips
+The tests compile newly generated helpers, scans real query results, round-trips
 binary protobuf and JSON, checks NULL/zero/nonzero and empty arrays, and tests
-nanosecond filter boundaries plus legacy lower-precision behavior.
+nanosecond filter boundaries plus legacy lower-precision behavior. It also
+selects, filters and sorts ALIAS, MATERIALIZED and EPHEMERAL columns on a table
+that reads two shards, as a Distributed table does.

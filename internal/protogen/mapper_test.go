@@ -1457,7 +1457,7 @@ func TestGetSelectColumnExpression_BigIntToStringConversion(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := getSelectColumnExpression(&tt.column, tt.tableName, &tt.config)
+			result := getSelectColumnExpression(&tt.column, &clickhouse.Table{Name: tt.tableName}, &tt.config)
 			assert.Equal(t, tt.expected, result, tt.desc)
 		})
 	}
