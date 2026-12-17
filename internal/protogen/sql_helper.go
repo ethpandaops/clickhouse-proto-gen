@@ -317,25 +317,17 @@ func aliasExpressionsLiteral(table *clickhouse.Table) string {
 // table's columns read the table (_t) rather than SELECT aliases of the same
 // name, and ALIAS columns are replaced with their own expressions. A lambda
 // parameter is not a column inside its lambda. A name given by AS is not a
-// column anywhere in the expression; it is renamed after col, because
-// ClickHouse aliases span the whole query and would otherwise replace a
-// selected column of the same name. The length of col's name keeps the new
-// names of two ALIAS columns apart.
+// column anywhere in the expression except inside the expression it names; it
+// is renamed after col, because ClickHouse aliases span the whole query and
+// would otherwise replace a selected column of the same name. The length of
+// col's name keeps the new names of two ALIAS columns apart.
 func qualifyColumns(col *clickhouse.Column, table *clickhouse.Table) string {
 	expr := col.DefaultValue
 	columns := make(map[string]*clickhouse.Column, len(table.Columns))
 	for i := range table.Columns {
 		columns[table.Columns[i].Name] = &table.Columns[i]
 	}
-	aliases := map[string]bool{}
-	var scanner lambdaScopes
-	for i := 0; i < len(expr); {
-		end, name := scanner.scan(expr, i)
-		if name != "" && followsAS(expr, i) {
-			aliases[name] = true
-		}
-		i = end
-	}
+	aliases := inlineAliases(expr)
 
 	var out strings.Builder
 	var lambdas lambdaScopes
@@ -345,7 +337,7 @@ func qualifyColumns(col *clickhouse.Column, table *clickhouse.Table) string {
 		switch {
 		case lambdas.binds(name) || !referencesColumn(expr, i, end):
 			out.WriteString(expr[i:end])
-		case aliases[name]:
+		case readsAlias(aliases[name], expr, i):
 			out.WriteString(backQuote(fmt.Sprintf("__%d_%s_%s", len(col.Name), col.Name, name)))
 		case !ok:
 			out.WriteString(expr[i:end])
@@ -358,6 +350,44 @@ func qualifyColumns(col *clickhouse.Column, table *clickhouse.Table) string {
 	}
 
 	return out.String()
+}
+
+// aliasDefinition is where an inline alias is defined: expr[start:end] is the
+// expression it names, and the alias's name starts at end.
+type aliasDefinition struct {
+	start, end int
+}
+
+// inlineAliases returns the definitions of each name given by AS in expr.
+func inlineAliases(expr string) map[string][]aliasDefinition {
+	aliases := map[string][]aliasDefinition{}
+	elementStarts := []int{0}
+	var scanner lambdaScopes
+	for i := 0; i < len(expr); {
+		end, name := scanner.scan(expr, i)
+		switch {
+		case name != "" && followsAS(expr, i):
+			aliases[name] = append(aliases[name], aliasDefinition{start: elementStarts[len(elementStarts)-1], end: i})
+		case end == i+1 && strings.ContainsRune("([{", rune(expr[i])):
+			elementStarts = append(elementStarts, end)
+		case end == i+1 && strings.ContainsRune(")]}", rune(expr[i])) && len(elementStarts) > 1:
+			elementStarts = elementStarts[:len(elementStarts)-1]
+		case end == i+1 && expr[i] == ',':
+			elementStarts[len(elementStarts)-1] = end
+		}
+		i = end
+	}
+	return aliases
+}
+
+// readsAlias reports whether the name at expr[start:], which has these
+// definitions, names the alias. Inside the expression an alias names, its name
+// reads the column instead, as ClickHouse resolves it.
+func readsAlias(definitions []aliasDefinition, expr string, start int) bool {
+	if len(definitions) == 0 {
+		return false
+	}
+	return followsAS(expr, start) || !slices.ContainsFunc(definitions, func(d aliasDefinition) bool { return d.start <= start && start < d.end })
 }
 
 // lambdaParamList matches the parameter list of a lambda with several

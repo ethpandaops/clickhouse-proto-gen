@@ -546,6 +546,8 @@ func TestQualifyColumns(t *testing.T) {
 		"plus(slot AS y, y)":                                     "plus(`_t`.`slot` AS `__1_q_y`, `__1_q_y`)",
 		"plus(y, slot AS y)":                                     "plus(`__1_q_y`, `_t`.`slot` AS `__1_q_y`)",
 		"plus(slot AS z, z) + y":                                 "plus(`_t`.`slot` AS `__1_q_z`, `__1_q_z`) + `_t`.`y`",
+		"toString(slot AS slot)":                                 "toString(`_t`.`slot` AS `__1_q_slot`)",
+		"plus((y + 1) AS y, y)":                                  "plus((`_t`.`y` + 1) AS `__1_q_y`, `__1_q_y`)",
 		"plus(slot AS `a\\`b`, `a\\`b`)":                         "plus(`_t`.`slot` AS `__1_q_a\\`b`, `__1_q_a\\`b`)",
 		"`my col` + 1":                                           "`_t`.`my col` + 1",
 		"arrayMap(x -> (x * 2), [x])":                            "arrayMap(x -> (x * 2), [`_t`.`x`])",
