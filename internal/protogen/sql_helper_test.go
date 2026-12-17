@@ -510,6 +510,7 @@ func TestAliasColumnsReadTheirExpression(t *testing.T) {
 			{Name: "seen_hour", Type: "DateTime", BaseType: "DateTime", DefaultKind: "ALIAS", DefaultValue: "toStartOfHour(seen)", Position: 5},
 			{Name: "label", Type: "String", BaseType: "String", DefaultKind: "ALIAS", DefaultValue: `concat(ifNull(entity, ''), '\'s')`, Position: 6},
 			{Name: "slot_x2", Type: "UInt64", BaseType: "UInt64", DefaultKind: "MATERIALIZED", DefaultValue: "slot * 2", Position: 7},
+			{Name: "seen_day", Type: "Date", BaseType: "Date", DefaultKind: "ALIAS", DefaultValue: "toDate(seen)", Position: 8},
 		},
 	}
 	require.NoError(t, g.Generate([]*clickhouse.Table{table}))
@@ -519,13 +520,35 @@ func TestAliasColumnsReadTheirExpression(t *testing.T) {
 
 	entity := "CAST(`_t`.`owner` AS Nullable(String))"
 	seenHour := "CAST(toStartOfHour(`_t`.`seen`) AS DateTime)"
+	seenDay := "CAST(toDate(`_t`.`seen`) AS Date)"
 	label := `CAST(concat(ifNull(` + entity + `, ''), '\\'s') AS String)`
 	columns := `columns := []string{"slot", "toUnixTimestamp(` + "`seen`) AS `seen`" + `", "owner", "` +
 		entity + " AS `entity`" + `", "toUnixTimestamp(` + seenHour + ") AS `seen_hour`" + `", "` +
-		label + " AS `label`" + `", "slot_x2"}`
+		label + " AS `label`" + `", "slot_x2", "toString(` + seenDay + ") AS `seen_day`" + `"}`
 	assert.Equal(t, 2, strings.Count(generated, columns), "List and Get select the alias expressions")
 	assert.Contains(t, generated, `qb.AddCondition("`+entity+`", "=", filter.Eq)`)
 	assert.Contains(t, generated, `qb.AddCondition("`+seenHour+`", "=", DateTimeValue{filter.Eq})`)
-	assert.Contains(t, generated, `BuildOrderByClause(orderFields, map[string]string{"entity": "`+entity+`", "seen_hour": "`+seenHour+`", "label": "`+label+`"})`)
+	assert.Contains(t, generated, `BuildOrderByClause(orderFields, map[string]string{"entity": "`+entity+`", "seen_hour": "`+seenHour+`", "label": "`+label+`", "seen_day": "`+seenDay+`"})`)
+	assert.Contains(t, generated, `qb.AddLikeCondition("toString(`+seenDay+`)", filter.StartsWith + "%")`)
 	assert.NotContains(t, generated, `AddCondition("entity"`)
+}
+
+func TestQualifyColumns(t *testing.T) {
+	table := &clickhouse.Table{Columns: []clickhouse.Column{
+		{Name: "x"}, {Name: "y"}, {Name: "slot"}, {Name: "hex"}, {Name: "tup"}, {Name: "my col"},
+		{Name: "entity", Type: "String", DefaultKind: "ALIAS", DefaultValue: "hex"},
+	}}
+	for expr, want := range map[string]string{
+		"x + y":                          "`_t`.`x` + `_t`.`y`",
+		"arrayMap(x -> (x * 2), [slot])": "arrayMap(x -> (x * 2), [`_t`.`slot`])",
+		"arrayMap((x, y) -> (x + y), [slot], [slot])": "arrayMap((x, y) -> (x + y), [`_t`.`slot`], [`_t`.`slot`])",
+		"plus(slot AS y, y)":                          "plus(`_t`.`slot` AS y, `_t`.`y`)",
+		"hex(hex)":                                    "hex(`_t`.`hex`)",
+		"concat('x', tup.x, `my col`)":                "concat('x', `_t`.`tup`.x, `_t`.`my col`)",
+		`concat('it\'s slot', entity)`:                "concat('it\\'s slot', CAST(`_t`.`hex` AS String))",
+		"slot * 1e10 + 0x1F":                          "`_t`.`slot` * 1e10 + 0x1F",
+		"basis":                                       "basis",
+	} {
+		assert.Equal(t, want, qualifyColumns(expr, table), expr)
+	}
 }

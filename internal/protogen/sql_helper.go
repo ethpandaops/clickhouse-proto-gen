@@ -4,6 +4,7 @@ package protogen
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -314,11 +315,17 @@ func aliasExpressionsLiteral(table *clickhouse.Table) string {
 
 // qualifyColumns makes the table's columns in a ClickHouse expression read the
 // table (_t) rather than SELECT aliases of the same name, and replaces ALIAS
-// columns with their own expressions.
+// columns with their own expressions. Lambda parameters and names that follow
+// AS are not columns, even when a column shares their name.
 func qualifyColumns(expr string, table *clickhouse.Table) string {
 	columns := make(map[string]*clickhouse.Column, len(table.Columns))
 	for i := range table.Columns {
 		columns[table.Columns[i].Name] = &table.Columns[i]
+	}
+	for _, params := range regexp.MustCompile(`(?:\(([\w\s,]+)\)|(\w+))\s*->`).FindAllStringSubmatch(expr, -1) {
+		for _, param := range strings.Split(params[1]+","+params[2], ",") {
+			delete(columns, strings.TrimSpace(param))
+		}
 	}
 
 	var out strings.Builder
@@ -340,7 +347,7 @@ func qualifyColumns(expr string, table *clickhouse.Table) string {
 
 		col, ok := columns[name]
 		switch {
-		case !ok || strings.HasSuffix(strings.TrimRight(expr[:i], " "), ".") || strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "("):
+		case !ok || !referencesColumn(expr, i, end):
 			out.WriteString(expr[i:end])
 		case col.DefaultKind == defaultKindAlias:
 			out.WriteString(aliasExpression(col, table))
@@ -351,6 +358,17 @@ func qualifyColumns(expr string, table *clickhouse.Table) string {
 	}
 
 	return out.String()
+}
+
+// referencesColumn reports whether the name at expr[start:end] can be a column:
+// it is not a field (after "."), a function (before "(") or a name given by AS.
+func referencesColumn(expr string, start, end int) bool {
+	before := strings.TrimRight(expr[:start], " ")
+	if strings.HasSuffix(before, ".") || strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "(") {
+		return false
+	}
+	keyword := len(before) - 2
+	return keyword < 0 || !strings.EqualFold(before[keyword:], "AS") || (keyword > 0 && isIdentifierByte(before[keyword-1]))
 }
 
 // quotedEnd returns the index after the quote that closes the string literal or
@@ -705,10 +723,22 @@ func (g *Generator) writeAllFilterConditions(sb *strings.Builder, table *clickho
 	fmt.Fprintf(sb, "\n")
 }
 
+// aliasFilterColumn returns what filters on an ALIAS column compare, as the
+// content of a Go string literal. Like a stored column's filter, which names its
+// SELECT alias, it compares the value the API returns (toString for Date,
+// Decimal and large integers). Time and nullable array columns compare the
+// value itself, as their filters and companions do for stored columns.
+func (g *Generator) aliasFilterColumn(col *clickhouse.Column, table *clickhouse.Table) string {
+	if hasNullableArrayElements(col) || (!col.IsArray && (col.BaseType == clickhouseDateTime || col.BaseType == clickhouseDateTime64)) {
+		return goStringContent(aliasExpression(col, table))
+	}
+	return strings.TrimSuffix(getSelectColumnExpression(col, table, &g.config.Conversion), " AS `"+col.Name+"`")
+}
+
 // writeFilterCondition generates code to convert a filter to QueryBuilder conditions
 func (g *Generator) writeFilterCondition(sb *strings.Builder, table *clickhouse.Table, columnName, fieldName string, column *clickhouse.Column, isPrimary bool) {
 	if column.DefaultKind == defaultKindAlias {
-		columnName = goStringContent(aliasExpression(column, table))
+		columnName = g.aliasFilterColumn(column, table)
 	} else if hasNullableArrayElements(column) {
 		columnName = "_t." + columnName
 	}

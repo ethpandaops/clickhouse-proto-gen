@@ -82,6 +82,9 @@ func TestAliasColumns(t *testing.T) {
 	if lido.GetSeenNsUnixNano() != firstSeenNs || lido.GetSeenNs() != firstSeenNs/1000 {
 		t.Fatalf("seen_ns %d, seen_ns_unix_nano %d", lido.GetSeenNs(), lido.GetSeenNsUnixNano())
 	}
+	if lido.GetSeenDay() != "2026-12-17" || len(lido.GetDoubled()) != 1 || lido.GetDoubled()[0] != 2 {
+		t.Fatalf("seen_day %q, doubled %v", lido.GetSeenDay(), lido.GetDoubled())
+	}
 	if lido.ProtoReflect().Descriptor().Fields().ByName("raw") != nil {
 		t.Fatal("EPHEMERAL column raw is a field")
 	}
@@ -93,6 +96,10 @@ func TestAliasColumns(t *testing.T) {
 	byHour := list(&ListEntitiesRequest{SeenHour: &UInt32Filter{Filter: &UInt32Filter_Eq{Eq: firstHour}}, OrderBy: "seen_hour"})
 	if got := slots(byHour); !same(got, []uint32{1, 1}) {
 		t.Fatalf("seen_hour filter: got slots %v", got)
+	}
+	byDay := list(&ListEntitiesRequest{SeenDay: &StringFilter{Filter: &StringFilter_StartsWith{StartsWith: "2026-12-17"}}})
+	if got := slots(byDay); len(got) != 4 {
+		t.Fatalf("seen_day starts_with filter: got slots %v", got)
 	}
 	byNs := list(&ListEntitiesRequest{SeenNsUnixNano: &Int64Filter{Filter: &Int64Filter_Eq{Eq: firstSeenNs}}, OrderBy: "seen_ns desc"})
 	if got := slots(byNs); !same(got, []uint32{1, 1}) {
