@@ -1,0 +1,55 @@
+package fidelity
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+)
+
+func TestSortingKeyExpressions(t *testing.T) {
+	opts, err := clickhouse.ParseDSN(os.Getenv("CLICKHOUSE_TEST_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Auth.Database = "sorting_key_test"
+	conn, err := clickhouse.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	names := func(q SQLQuery, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.Query(context.Background(), q.Query, q.Args...)
+		if err != nil {
+			t.Fatalf("%v: %s", err, q.Query)
+		}
+		defer rows.Close()
+		var result string
+		for rows.Next() {
+			var row RanksRow
+			if err := rows.ScanStruct(&row); err != nil {
+				t.Fatal(err)
+			}
+			result += row.ToProto().GetName()
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	rank := &UInt32Filter{Filter: &UInt32Filter_Eq{Eq: 1}}
+	// The NULL policy sorts as "z" with its quotes, before x. The hour of seen comes before the name.
+	if got := names(BuildListRanksQuery(&ListRanksRequest{Rank: rank}, WithFinal())); got != "dabc" {
+		t.Fatalf("list: got %q", got)
+	}
+	if got := names(BuildGetRanksQuery(&GetRanksRequest{Rank: 1}, WithFinal())); got != "d" {
+		t.Fatalf("get: got %q", got)
+	}
+}
