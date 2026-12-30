@@ -43,6 +43,8 @@ func rowTestTable() *clickhouse.Table {
 		{Name: "event_id", Type: "UUID", BaseType: "UUID", Position: 12},
 		{Name: "kind", Type: "LowCardinality(String)", BaseType: "String", Position: 13},
 		{Name: "score", Type: "Nullable(Float64)", BaseType: "Float64", IsNullable: true, Position: 14},
+		{Name: "small_opt", Type: "Nullable(Int16)", BaseType: "Int16", IsNullable: true, Position: 15},
+		{Name: "tiny_list", Type: "Array(Int8)", BaseType: "Int8", IsArray: true, Position: 16},
 	}
 
 	return &clickhouse.Table{
@@ -81,7 +83,10 @@ func TestGenerateRowHelper(t *testing.T) {
 		// Configured for string conversion.
 		"BigNumber string `ch:\"big_number\" json:\"big_number\"`",
 		"SeenAt *uint32 `ch:\"seen_at\" json:\"seen_at\"`",
-		"Small int16 `ch:\"small\" json:\"small\"`",
+		// Int8/Int16 are selected via toInt32().
+		"Small int32 `ch:\"small\" json:\"small\"`",
+		"SmallOpt *int32 `ch:\"small_opt\" json:\"small_opt\"`",
+		"TinyList []int32 `ch:\"tiny_list\" json:\"tiny_list\"`",
 		"Counts []uint64 `ch:\"counts\" json:\"counts\"`",
 		"EventId uuid.UUID `ch:\"event_id\" json:\"event_id\"`",
 		"Kind string `ch:\"kind\" json:\"kind\"`",
@@ -96,8 +101,11 @@ func TestGenerateRowHelper(t *testing.T) {
 		// Non-nullable proto field from nullable scan target dereferences.
 		"if r.Block != nil {",
 		"p.Block = *r.Block",
-		// Casts and string conversions.
-		"p.Small = int32(r.Small)",
+		"p.SmallOpt = wrapperspb.Int32(*r.SmallOpt)",
+		// Int8/Int16 arrive as Int32, so no cast is needed.
+		"p.Small = r.Small",
+		"p.TinyList = r.TinyList",
+		// String conversions.
 		"p.EventId = r.EventId.String()",
 	}
 
