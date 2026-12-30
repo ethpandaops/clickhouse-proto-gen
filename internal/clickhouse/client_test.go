@@ -2,9 +2,10 @@ package clickhouse
 
 import (
 	"context"
-	"database/sql"
+	"os"
 	"testing"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -313,7 +314,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    string
-		expected *underlyingTableInfo
+		expected *TableName
 	}{
 		{
 			name:     "Not distributed table",
@@ -323,7 +324,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 		{
 			name:  "Basic distributed table",
 			input: "Distributed(cluster, database, table)",
-			expected: &underlyingTableInfo{
+			expected: &TableName{
 				Database: "database",
 				Table:    "table",
 			},
@@ -331,7 +332,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 		{
 			name:  "Distributed with sharding key",
 			input: "Distributed(cluster, database, table, rand())",
-			expected: &underlyingTableInfo{
+			expected: &TableName{
 				Database: "database",
 				Table:    "table",
 			},
@@ -339,7 +340,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 		{
 			name:  "Distributed with quoted names",
 			input: "Distributed('cluster', 'database', 'table')",
-			expected: &underlyingTableInfo{
+			expected: &TableName{
 				Database: "database",
 				Table:    "table",
 			},
@@ -347,7 +348,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 		{
 			name:  "Distributed with double quotes",
 			input: `Distributed("cluster", "database", "table")`,
-			expected: &underlyingTableInfo{
+			expected: &TableName{
 				Database: "database",
 				Table:    "table",
 			},
@@ -355,7 +356,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 		{
 			name:  "Complex sharding expression",
 			input: "Distributed(cluster, db, tbl, cityHash64(user_id, timestamp))",
-			expected: &underlyingTableInfo{
+			expected: &TableName{
 				Database: "db",
 				Table:    "tbl",
 			},
@@ -368,7 +369,7 @@ func TestExtractUnderlyingTable(t *testing.T) {
 		{
 			name:  "Extra spaces",
 			input: "Distributed( cluster ,  database  ,  table  )",
-			expected: &underlyingTableInfo{
+			expected: &TableName{
 				Database: "database",
 				Table:    "table",
 			},
@@ -498,78 +499,70 @@ func TestNewService(t *testing.T) {
 	assert.NotNil(t, s.log)
 }
 
-func TestServiceLoadSortingKey(t *testing.T) {
-	tests := []struct {
-		name       string
-		sortingKey sql.NullString
-		engine     sql.NullString
-		engineFull sql.NullString
-		expected   []string
-		setupMock  func(*service)
-	}{
-		{
-			name: "Direct sorting key available",
-			sortingKey: sql.NullString{
-				String: "id, created_at",
-				Valid:  true,
-			},
-			engine: sql.NullString{
-				String: "MergeTree",
-				Valid:  true,
-			},
-			expected: []string{"id", "created_at"},
-		},
-		{
-			name: "Empty sorting key for non-distributed table",
-			sortingKey: sql.NullString{
-				Valid: false,
-			},
-			engine: sql.NullString{
-				String: "Memory",
-				Valid:  true,
-			},
-			expected: nil,
-		},
-		// Removed the test case that causes nil pointer since we don't have a DB connection
-		// In a real integration test, this would be properly mocked
-		{
-			name: "Sorting key with ASC/DESC modifiers",
-			sortingKey: sql.NullString{
-				String: "user_id ASC, timestamp DESC",
-				Valid:  true,
-			},
-			engine: sql.NullString{
-				String: "ReplacingMergeTree",
-				Valid:  true,
-			},
-			expected: []string{"user_id", "timestamp"},
-		},
+func TestGetTablesClickHouseRoundTrip(t *testing.T) {
+	dsn := os.Getenv("CLICKHOUSE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CLICKHOUSE_TEST_DSN for the schema integration test")
 	}
+	ctx := context.Background()
+	opts, err := clickhouse.ParseDSN(dsn)
+	require.NoError(t, err)
+	conn, err := clickhouse.Open(opts)
+	require.NoError(t, err)
+	defer conn.Close()
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			log := logrus.New()
-			log.SetLevel(logrus.WarnLevel)
-			ctx := context.Background()
-
-			s := &service{
-				log: log,
-			}
-
-			if tt.setupMock != nil {
-				tt.setupMock(s)
-			}
-
-			table := &Table{
-				Name:     "test_table",
-				Database: "test_db",
-			}
-
-			s.loadSortingKey(ctx, table, tt.sortingKey, tt.engine, tt.engineFull)
-
-			assert.Equal(t, tt.expected, table.SortingKey)
-		})
+	for _, statement := range []string{
+		"DROP DATABASE IF EXISTS get_tables_a",
+		"DROP DATABASE IF EXISTS get_tables_b",
+		"CREATE DATABASE get_tables_a",
+		"CREATE DATABASE get_tables_b",
+		`CREATE TABLE get_tables_b.events_local (
+			z UInt32 COMMENT 'it''s first', a Nullable(String), d Date DEFAULT today(), raw String EPHEMERAL '', t Array(UInt8) ALIAS [1],
+			PROJECTION by_d (SELECT * ORDER BY d), PROJECTION by_a (SELECT * ORDER BY z, a)
+		) ENGINE = MergeTree ORDER BY (z, ifNull(a, ''))`,
+		"CREATE TABLE get_tables_a.events AS get_tables_b.events_local ENGINE = Distributed(default, get_tables_b, events_local, z) COMMENT 'All events'",
+		"CREATE TABLE get_tables_b.events (other UInt8) ENGINE = MergeTree ORDER BY other",
+		"CREATE TABLE get_tables_a.log (line String) ENGINE = Memory",
+	} {
+		require.NoError(t, conn.Exec(ctx, statement), statement)
 	}
+	defer conn.Exec(ctx, "DROP DATABASE get_tables_a")
+	defer conn.Exec(ctx, "DROP DATABASE get_tables_b")
+
+	s := NewService(dsn, logrus.New())
+	require.NoError(t, s.Connect(ctx))
+	defer s.Close()
+
+	// Both databases have a table named events.
+	tables, err := s.GetTables(ctx, []TableName{
+		{Database: "get_tables_b", Table: "events"},
+		{Database: "get_tables_a", Table: "log"},
+		{Database: "get_tables_a", Table: "missing"},
+		{Database: "get_tables_a", Table: "events"},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, []*Table{
+		{
+			Name: "events", Database: "get_tables_b", SortingKey: []string{"other"},
+			Columns: []Column{{Name: "other", Type: "UInt8", BaseType: "UInt8", Position: 1}},
+		},
+		{Name: "log", Database: "get_tables_a", Columns: []Column{{Name: "line", Type: "String", BaseType: "String", Position: 1}}},
+		{Name: "missing", Database: "get_tables_a"},
+		{
+			Name: "events", Database: "get_tables_a", Comment: "All events", SortingKey: []string{"z", "ifNull(a, '')"},
+			Columns: []Column{
+				{Name: "z", Type: "UInt32", BaseType: "UInt32", Comment: "it's first", Position: 1},
+				{Name: "a", Type: "Nullable(String)", BaseType: "String", IsNullable: true, Position: 2},
+				{Name: "d", Type: "Date", BaseType: "Date", DefaultKind: "DEFAULT", DefaultValue: "today()", Position: 3},
+				{Name: "t", Type: "Array(UInt8)", BaseType: "UInt8", IsArray: true, DefaultKind: "ALIAS", DefaultValue: "[1]", Position: 5},
+			},
+			Projections: []Projection{
+				{Name: "by_a", OrderByKey: []string{"z", "a"}, Type: "Normal"},
+				{Name: "by_d", OrderByKey: []string{"d"}, Type: "Normal"},
+			},
+		},
+	}, tables)
 }
 
 func TestColumnProperties(t *testing.T) {

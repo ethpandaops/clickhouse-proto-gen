@@ -127,9 +127,9 @@ func loadTable(t *testing.T, dsn, database, tableName string) *clickhouse.Table 
 	service := clickhouse.NewService(dsn, logrus.New())
 	require.NoError(t, service.Connect(ctx))
 	defer service.Close()
-	table, err := service.GetTable(ctx, database, tableName)
+	tables, err := service.GetTables(ctx, []clickhouse.TableName{{Database: database, Table: tableName}})
 	require.NoError(t, err)
-	return table
+	return tables[0]
 }
 
 // runGeneratedTest generates code for table, then compiles and runs testFile

@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -14,11 +13,6 @@ import (
 	"github.com/ethpandaops/clickhouse-proto-gen/internal/protogen"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
-)
-
-// Error definitions
-var (
-	errNoValidTables = errors.New("no valid tables found to generate proto files")
 )
 
 //nolint:gochecknoglobals // Version info set by ldflags during build
@@ -161,34 +155,20 @@ func run(_ *cobra.Command, _ []string) error {
 	log.WithField("table_count", len(tablesToProcess)).Info("Processing tables")
 
 	// Fetch table schemas
-	tables := make([]*clickhouse.Table, 0, len(tablesToProcess))
+	names := make([]clickhouse.TableName, 0, len(tablesToProcess))
 	for _, tableName := range tablesToProcess {
-		parts := strings.Split(tableName, ".")
-		var db, tbl string
-
-		if len(parts) == 2 {
-			db = parts[0]
-			tbl = parts[1]
-		} else {
+		database, table, ok := strings.Cut(tableName, ".")
+		if !ok {
 			// Extract database from DSN if not specified
-			db = clickhouse.DatabaseFromDSN(cfg.DSN)
-			tbl = tableName
+			database, table = clickhouse.DatabaseFromDSN(cfg.DSN), tableName
 		}
 
-		table, err := ch.GetTable(ctx, db, tbl)
-		if err != nil {
-			log.WithError(err).WithFields(logrus.Fields{
-				"database": db,
-				"table":    tbl,
-			}).Warn("Failed to get table schema, skipping")
-			continue
-		}
-
-		tables = append(tables, table)
+		names = append(names, clickhouse.TableName{Database: database, Table: table})
 	}
 
-	if len(tables) == 0 {
-		return errNoValidTables
+	tables, err := ch.GetTables(ctx, names)
+	if err != nil {
+		return fmt.Errorf("failed to get table schemas: %w", err)
 	}
 
 	// Generate proto files

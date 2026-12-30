@@ -55,7 +55,7 @@ jobs:
         run: |
           passed=$(jq -r 'select(.Action == "pass" and ((.Test // "") | endswith("ClickHouseRoundTrip"))) | .Test' test.json | sort -u)
           echo "$passed"
-          test "$(echo "$passed" | grep -c .)" -eq 3
+          test "$(echo "$passed" | grep -c .)" -eq 4
 
       - name: Annotate tests
         if: always()

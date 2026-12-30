@@ -3,8 +3,9 @@ package clickhouse
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -26,7 +27,7 @@ type Service interface {
 	Connect(ctx context.Context) error
 	Close() error
 	ListTables(ctx context.Context, database string) ([]string, error)
-	GetTable(ctx context.Context, database, tableName string) (*Table, error)
+	GetTables(ctx context.Context, names []TableName) ([]*Table, error)
 }
 
 type service struct {
@@ -112,133 +113,92 @@ func (s *service) ListTables(ctx context.Context, database string) ([]string, er
 	return tables, rows.Err()
 }
 
-func (s *service) GetTable(ctx context.Context, database, tableName string) (*Table, error) {
-	table := &Table{
-		Name:        tableName,
-		Database:    database,
-		Columns:     []Column{},
-		SortingKey:  []string{},
-		Projections: []Projection{},
-	}
+// tableMetadata is the row of a table in system.tables.
+type tableMetadata struct {
+	comment, sortingKey, engine, engineFull string
+}
 
-	// Get table metadata. The engine info is reused below for distributed tables.
-	engine, engineFull, err := s.loadTableMetadata(ctx, database, tableName, table)
-	if err != nil {
-		s.log.WithError(err).Warn("Failed to get table metadata")
-	}
-
-	// Get columns
-	columns, err := s.loadTableColumns(ctx, database, tableName)
+// GetTables returns the tables in the order of names. It reads all of them with a few queries per database, since
+// ClickHouse may be a slow round trip away.
+func (s *service) GetTables(ctx context.Context, names []TableName) ([]*Table, error) {
+	metadata, err := s.loadMetadata(ctx, names)
 	if err != nil {
 		return nil, err
 	}
-	table.Columns = columns
 
-	// Get projections
-	projections, err := s.loadTableProjections(ctx, database, tableName)
+	// A Distributed table has its sorting key and projections in the local table it reads.
+	underlying := make(map[TableName]TableName)
+	for name, meta := range metadata {
+		if meta.engine == engineDistributed {
+			if local := s.extractUnderlyingTable(meta.engineFull); local != nil {
+				underlying[name] = *local
+			}
+		}
+	}
+	locals := slices.Collect(maps.Values(underlying))
+
+	localMetadata, err := s.loadMetadata(ctx, locals)
+	if err != nil {
+		return nil, err
+	}
+
+	columns, err := s.loadColumns(ctx, names)
+	if err != nil {
+		return nil, err
+	}
+
+	projections, err := s.loadProjections(ctx, slices.Concat(names, locals))
 	if err != nil {
 		s.log.WithError(err).Warn("Failed to get table projections")
 		// Continue without projections as they're optional
-	} else {
-		table.Projections = projections
 	}
 
-	// For distributed tables, also get projections from the underlying local table.
-	// Reuse the engine info already fetched above instead of re-querying system.tables.
-	if engine == engineDistributed {
-		s.loadDistributedTableProjections(ctx, engineFull, table)
+	tables := make([]*Table, 0, len(names))
+	for _, name := range names {
+		meta, ok := metadata[name]
+		if !ok {
+			s.log.WithFields(logrus.Fields{logFieldDatabase: name.Database, logFieldTable: name.Table}).Warn("Table not found")
+		}
+
+		sortingKey := meta.sortingKey
+		if sortingKey == "" {
+			sortingKey = localMetadata[underlying[name]].sortingKey
+		}
+
+		tables = append(tables, &Table{
+			Name:        name.Table,
+			Database:    name.Database,
+			Comment:     meta.comment,
+			Columns:     columns[name],
+			SortingKey:  parseSortingKey(sortingKey),
+			Projections: slices.Concat(projections[name], projections[underlying[name]]),
+		})
 	}
 
-	s.log.WithFields(logrus.Fields{
-		logFieldDatabase: database,
-		logFieldTable:    tableName,
-		"columns":        len(table.Columns),
-	}).Debug("Retrieved table schema")
-
-	return table, nil
+	return tables, nil
 }
 
-// loadTableMetadata loads table metadata including comment and sorting key.
-// It returns the table's engine and engine_full definitions so callers can reuse
-// them (e.g. for distributed tables) without re-querying system.tables.
-func (s *service) loadTableMetadata(ctx context.Context, database, tableName string, table *Table) (engine, engineFull string, err error) {
-	metaQuery := `
-		SELECT comment, sorting_key, engine, engine_full
-		FROM system.tables
-		WHERE database = ? AND name = ?
-	`
-	var comment, sortingKey, engineNull, engineFullNull sql.NullString
-	if err := s.conn.QueryRow(ctx, metaQuery, database, tableName).Scan(&comment, &sortingKey, &engineNull, &engineFullNull); err != nil {
-		return "", "", err
+// query runs a query on a system table for the tables of each database, and calls scan for each row. The query takes
+// the database and the table names. scan reads the row with the table's name first.
+func (s *service) query(ctx context.Context, query string, names []TableName, scan func(database string, rows driver.Rows) error) error {
+	byDatabase := make(map[string][]string)
+	for _, name := range names {
+		byDatabase[name.Database] = append(byDatabase[name.Database], name.Table)
 	}
 
-	if comment.Valid {
-		table.Comment = comment.String
+	for database, tables := range byDatabase {
+		if err := s.queryDatabase(ctx, query, database, tables, scan); err != nil {
+			return err
+		}
 	}
 
-	// Load sorting key
-	s.loadSortingKey(ctx, table, sortingKey, engineNull, engineFullNull)
-	return engineNull.String, engineFullNull.String, nil
+	return nil
 }
 
-// loadSortingKey loads the sorting key for a table
-func (s *service) loadSortingKey(ctx context.Context, table *Table, sortingKey, engine, engineFull sql.NullString) {
-	// Check if sorting key is directly available
-	if sortingKey.Valid && sortingKey.String != "" {
-		table.SortingKey = parseSortingKey(sortingKey.String)
-		return
-	}
-
-	// For distributed tables, get sorting key from underlying table
-	if !engine.Valid || engine.String != engineDistributed {
-		return
-	}
-
-	underlyingTable := s.extractUnderlyingTable(engineFull.String)
-	if underlyingTable == nil {
-		return
-	}
-
-	s.log.WithFields(logrus.Fields{
-		"distributed_table": fmt.Sprintf("%s.%s", table.Database, table.Name),
-		"underlying_table":  fmt.Sprintf("%s.%s", underlyingTable.Database, underlyingTable.Table),
-	}).Debug("Getting sorting key from underlying table")
-
-	// Query underlying table for sorting key
-	underlyingQuery := `
-		SELECT sorting_key
-		FROM system.tables
-		WHERE database = ? AND name = ?
-	`
-	var underlyingSortingKey sql.NullString
-	if err := s.conn.QueryRow(ctx, underlyingQuery, underlyingTable.Database, underlyingTable.Table).Scan(&underlyingSortingKey); err != nil {
-		s.log.WithError(err).Warn("Failed to get underlying table sorting key")
-		return
-	}
-
-	if underlyingSortingKey.Valid && underlyingSortingKey.String != "" {
-		table.SortingKey = parseSortingKey(underlyingSortingKey.String)
-	}
-}
-
-// loadTableColumns loads the columns for a table
-func (s *service) loadTableColumns(ctx context.Context, database, tableName string) ([]Column, error) {
-	columnsQuery := `
-		SELECT 
-			name,
-			type,
-			default_kind,
-			default_expression,
-			comment,
-			position
-		FROM system.columns
-		WHERE database = ? AND table = ? AND default_kind != 'EPHEMERAL'
-		ORDER BY position
-	`
-
-	rows, err := s.conn.Query(ctx, columnsQuery, database, tableName)
+func (s *service) queryDatabase(ctx context.Context, query, database string, tables []string, scan func(database string, rows driver.Rows) error) error {
+	rows, err := s.conn.Query(ctx, query, database, tables)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query columns: %w", err)
+		return err
 	}
 	defer func() {
 		if err := rows.Close(); err != nil {
@@ -246,30 +206,65 @@ func (s *service) loadTableColumns(ctx context.Context, database, tableName stri
 		}
 	}()
 
-	columns := make([]Column, 0, 100) // Pre-allocate with reasonable capacity
 	for rows.Next() {
-		var col Column
-		var defaultKind, defaultExpr, comment sql.NullString
+		if err := scan(database, rows); err != nil {
+			return err
+		}
+	}
 
-		if err := rows.Scan(
-			&col.Name,
-			&col.Type,
-			&defaultKind,
-			&defaultExpr,
-			&comment,
-			&col.Position,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan column: %w", err)
-		}
+	return rows.Err()
+}
 
-		if defaultKind.Valid {
-			col.DefaultKind = defaultKind.String
+// loadMetadata loads the system.tables row of each table that exists.
+func (s *service) loadMetadata(ctx context.Context, names []TableName) (map[TableName]tableMetadata, error) {
+	metadata := make(map[TableName]tableMetadata, len(names))
+
+	err := s.query(ctx, `
+		SELECT name, comment, sorting_key, engine, engine_full
+		FROM system.tables
+		WHERE database = ? AND name IN ?
+	`, names, func(database string, rows driver.Rows) error {
+		var (
+			table string
+			meta  tableMetadata
+		)
+		if err := rows.Scan(&table, &meta.comment, &meta.sortingKey, &meta.engine, &meta.engineFull); err != nil {
+			return err
 		}
-		if defaultExpr.Valid {
-			col.DefaultValue = defaultExpr.String
-		}
-		if comment.Valid {
-			col.Comment = comment.String
+		metadata[TableName{Database: database, Table: table}] = meta
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query tables: %w", err)
+	}
+
+	return metadata, nil
+}
+
+// loadColumns loads the columns of each table, in order.
+func (s *service) loadColumns(ctx context.Context, names []TableName) (map[TableName][]Column, error) {
+	columns := make(map[TableName][]Column, len(names))
+
+	err := s.query(ctx, `
+		SELECT
+			table,
+			name,
+			type,
+			default_kind,
+			default_expression,
+			comment,
+			position
+		FROM system.columns
+		WHERE database = ? AND table IN ? AND default_kind != 'EPHEMERAL'
+		ORDER BY table, position
+	`, names, func(database string, rows driver.Rows) error {
+		var (
+			table string
+			col   Column
+		)
+		if err := rows.Scan(&table, &col.Name, &col.Type, &col.DefaultKind, &col.DefaultValue, &col.Comment, &col.Position); err != nil {
+			return err
 		}
 
 		// Parse type information
@@ -277,25 +272,52 @@ func (s *service) loadTableColumns(ctx context.Context, database, tableName stri
 		col.IsArray = strings.HasPrefix(col.Type, "Array(")
 		col.BaseType = extractBaseType(col.Type)
 
-		columns = append(columns, col)
-	}
+		name := TableName{Database: database, Table: table}
+		columns[name] = append(columns[name], col)
 
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating columns: %w", err)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query columns: %w", err)
 	}
 
 	return columns, nil
 }
 
-// underlyingTableInfo holds information about an underlying table for distributed tables
-type underlyingTableInfo struct {
-	Database string
-	Table    string
+// loadProjections loads the projections of each table, ordered by name.
+func (s *service) loadProjections(ctx context.Context, names []TableName) (map[TableName][]Projection, error) {
+	projections := make(map[TableName][]Projection)
+
+	err := s.query(ctx, `
+		SELECT table, name, sorting_key, type
+		FROM system.projections
+		WHERE database = ? AND table IN ?
+		ORDER BY table, name
+	`, names, func(database string, rows driver.Rows) error {
+		var (
+			table string
+			proj  Projection
+		)
+		// The sorting_key is already an array of strings, no need to parse
+		if err := rows.Scan(&table, &proj.Name, &proj.OrderByKey, &proj.Type); err != nil {
+			return err
+		}
+
+		name := TableName{Database: database, Table: table}
+		projections[name] = append(projections[name], proj)
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query projections: %w", err)
+	}
+
+	return projections, nil
 }
 
 // extractUnderlyingTable parses the engine_full string for distributed tables
 // Format: Distributed(cluster, database, table, [sharding_key])
-func (s *service) extractUnderlyingTable(engineFull string) *underlyingTableInfo {
+func (s *service) extractUnderlyingTable(engineFull string) *TableName {
 	if !strings.HasPrefix(engineFull, "Distributed(") {
 		return nil
 	}
@@ -315,7 +337,7 @@ func (s *service) extractUnderlyingTable(engineFull string) *underlyingTableInfo
 	database := strings.Trim(parts[1], " '\"")
 	table := strings.Trim(parts[2], " '\"")
 
-	return &underlyingTableInfo{
+	return &TableName{
 		Database: database,
 		Table:    table,
 	}
@@ -419,78 +441,6 @@ func extractBaseType(clickhouseType string) string {
 	}
 
 	return clickhouseType
-}
-
-// loadTableProjections loads the projections for a table
-func (s *service) loadTableProjections(ctx context.Context, database, tableName string) ([]Projection, error) {
-	projectionsQuery := `
-		SELECT 
-			name,
-			sorting_key,
-			type
-		FROM system.projections
-		WHERE database = ? AND table = ?
-		ORDER BY name
-	`
-
-	rows, err := s.conn.Query(ctx, projectionsQuery, database, tableName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query projections: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			s.log.WithError(err).Warn("Failed to close rows")
-		}
-	}()
-
-	projections := make([]Projection, 0)
-	for rows.Next() {
-		var proj Projection
-		var sortingKeyArray []string
-		var projType string
-
-		if err := rows.Scan(
-			&proj.Name,
-			&sortingKeyArray,
-			&projType,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan projection: %w", err)
-		}
-
-		// The sorting_key is already an array of strings, no need to parse
-		proj.OrderByKey = sortingKeyArray
-		proj.Type = projType
-
-		projections = append(projections, proj)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating projections: %w", err)
-	}
-
-	return projections, nil
-}
-
-// loadDistributedTableProjections loads projections from the underlying local table
-// for a distributed table. The engineFull definition is supplied by the caller (from
-// loadTableMetadata) to avoid re-querying system.tables.
-func (s *service) loadDistributedTableProjections(ctx context.Context, engineFull string, table *Table) {
-	underlyingTable := s.extractUnderlyingTable(engineFull)
-	if underlyingTable == nil {
-		return
-	}
-
-	localProjections, err := s.loadTableProjections(ctx, underlyingTable.Database, underlyingTable.Table)
-	if err != nil {
-		s.log.WithError(err).WithFields(logrus.Fields{
-			logFieldDatabase: underlyingTable.Database,
-			logFieldTable:    underlyingTable.Table,
-		}).Debug("Failed to get projections from underlying local table")
-		return
-	}
-
-	// Merge projections from local table
-	table.Projections = append(table.Projections, localProjections...)
 }
 
 // parseSortingKey parses the sorting key expression from ClickHouse
