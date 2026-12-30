@@ -96,6 +96,31 @@ func TestAliasColumnsClickHouseRoundTrip(t *testing.T) {
 	runGeneratedTest(t, table, "testdata/alias_integration_test.go.txt")
 }
 
+// This test runs the generated queries of a table whose sorting key holds expressions.
+func TestSortingKeyExpressionsClickHouseRoundTrip(t *testing.T) {
+	dsn := os.Getenv("CLICKHOUSE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CLICKHOUSE_TEST_DSN for generated query integration test")
+	}
+	opts, err := driver.ParseDSN(dsn)
+	require.NoError(t, err)
+	conn, err := driver.Open(opts)
+	require.NoError(t, err)
+	defer conn.Close()
+	ctx := context.Background()
+	require.NoError(t, conn.Exec(ctx, "CREATE DATABASE sorting_key_test"))
+	defer conn.Exec(ctx, "DROP DATABASE sorting_key_test")
+	require.NoError(t, conn.Exec(ctx, `CREATE TABLE sorting_key_test.ranks (
+ updated DateTime, rank UInt32, policy Nullable(String), seen DateTime, name String
+ ) ENGINE=ReplacingMergeTree(updated) ORDER BY (rank, ifNull(policy, '"z"'), toStartOfHour(seen), name)`))
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO sorting_key_test.ranks VALUES
+ ('2026-12-17 13:00:00', 1, NULL, '2026-12-17 13:00:00', 'd'),
+ ('2026-12-17 13:00:00', 1, 'x', '2026-12-17 14:00:00', 'c'),
+ ('2026-12-17 13:00:00', 1, 'x', '2026-12-17 13:10:00', 'b'),
+ ('2026-12-17 13:00:00', 1, 'x', '2026-12-17 13:50:00', 'a')`))
+	runGeneratedTest(t, loadTable(t, dsn, "sorting_key_test", "ranks"), "testdata/sorting_key_integration_test.go.txt")
+}
+
 func loadTable(t *testing.T, dsn, database, tableName string) *clickhouse.Table {
 	t.Helper()
 	ctx := context.Background()

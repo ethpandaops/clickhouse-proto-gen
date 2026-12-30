@@ -290,6 +290,19 @@ func goStringContent(sql string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
+// plainColumn matches a sorting key that is a column, quoted or not, rather
+// than an expression.
+var plainColumn = regexp.MustCompile("^(?:[\\w.]+|`[^`]+`)$")
+
+// sortingKeyExpression returns the SQL that sorts by one element of the table's
+// sorting key, which is a column or an expression such as lower(name).
+func sortingKeyExpression(key string, table *clickhouse.Table) string {
+	if plainColumn.MatchString(key) {
+		return "_t." + key
+	}
+	return qualifyColumns(&clickhouse.Column{Name: "sorting_key", DefaultValue: key}, table)
+}
+
 // aliasExpression returns the SQL that computes an ALIAS column. On a
 // Distributed table ClickHouse rejects a query that names an ALIAS column
 // beside a column the alias reads (NUMBER_OF_COLUMNS_DOESNT_MATCH), so
@@ -582,7 +595,7 @@ func (g *Generator) writeSQLBuilderFunction(sb *strings.Builder, table *clickhou
 			if i > 0 {
 				fmt.Fprintf(sb, " + \", ")
 			}
-			fmt.Fprintf(sb, "_t.%s\"", key)
+			fmt.Fprintf(sb, "%s\"", goStringContent(sortingKeyExpression(key, table)))
 		}
 		fmt.Fprintf(sb, "\n")
 	} else {
@@ -761,7 +774,7 @@ func (g *Generator) writeGetSQLBuilderFunction(sb *strings.Builder, table *click
 		if i > 0 {
 			fmt.Fprintf(sb, ", ")
 		}
-		fmt.Fprintf(sb, "_t.%s", key)
+		fmt.Fprint(sb, goStringContent(sortingKeyExpression(key, table)))
 	}
 	fmt.Fprintf(sb, "\"\n\n")
 
