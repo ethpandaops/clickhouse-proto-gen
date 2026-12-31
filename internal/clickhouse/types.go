@@ -1,6 +1,12 @@
 // Package clickhouse provides types and utilities for interacting with ClickHouse databases
 package clickhouse
 
+// TableName names a table and its database.
+type TableName struct {
+	Database string
+	Table    string
+}
+
 // Table represents a ClickHouse table structure with its columns and metadata
 type Table struct {
 	Name        string
